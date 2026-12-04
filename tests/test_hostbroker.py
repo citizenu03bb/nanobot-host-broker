@@ -1,0 +1,293 @@
+"""Hermetic tests of the core and the built-in plugins: no network, no real
+agent-sudo, Telegram or Google. Run: python -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from hostbroker import approvals, core  # noqa: E402
+from hostbroker.loader import ConfigError, build  # noqa: E402
+
+
+def call(broker, tool: str, **args) -> str:
+    res = asyncio.run(broker.mcp.call_tool(tool, args))
+    if isinstance(res, tuple):
+        res = res[1]
+    if isinstance(res, dict):
+        return res["result"]
+    return res[0].text
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="hostbroker-test-"))
+        os.chmod(self.tmp, 0o700)
+        self.state = self.tmp / "state"
+        self.conf = self.tmp / "conf"
+        self.conf.mkdir()
+        self.untrusted = self.tmp / "workspace"
+        self.untrusted.mkdir()
+        self.sent: list[str] = []
+        self._send = core.telegram_send
+        core.telegram_send = self.sent.append
+
+    def tearDown(self):
+        core.telegram_send = self._send
+        subprocess.run(["rm", "-rf", str(self.tmp)], check=False)
+
+    def config(self, body: str = "", *, plugins=("root", "codetask", "calendar", "capture"),
+               local=(), owner="Alex", language="en", name="config.toml") -> Path:
+        path = self.tmp / name
+        path.write_text(textwrap.dedent(f"""
+            [broker]
+            owner = "{owner}"
+            language = "{language}"
+            state_dir = "{self.state}"
+            config_dir = "{self.conf}"
+            untrusted_paths = ["{self.untrusted}"]
+            plugins = {json.dumps(list(plugins))}
+            plugin_paths = ["plugins"]
+            local_plugins = {json.dumps(list(local))}
+            """) + textwrap.dedent(body))
+        os.chmod(path, 0o600)
+        (self.tmp / "plugins").mkdir(exist_ok=True)
+        return path
+
+
+class Loader(Base):
+    def test_builds_with_owner_and_kinds(self):
+        broker = build(self.config())
+        tools = {t.name: t for t in asyncio.run(broker.mcp.list_tools())}
+        self.assertIn("root_request", tools)
+        self.assertIn("Alex", tools["root_request"].description)
+        self.assertNotIn("{owner}", json.dumps({k: v.description for k, v in tools.items()}))
+        desc = tools["approval_pending"].description
+        self.assertIn("(code, agenda)", desc)
+        self.assertIn("code → code_task_run, agenda → calendar_event_create", desc)
+
+    def test_no_approval_tool_without_gated_plugins(self):
+        broker = build(self.config(plugins=("gmail", "github")))
+        names = {t.name for t in asyncio.run(broker.mcp.list_tools())}
+        self.assertEqual(names, {"gmail_search", "gmail_read", "github_digest", "github_read"})
+
+    def test_local_plugin(self):
+        (self.tmp / "plugins").mkdir()
+        (self.tmp / "plugins" / "hello.py").write_text(textwrap.dedent('''
+            def register(broker, options):
+                @broker.tool()
+                def hello(name: str) -> str:
+                    """Say hello for {owner}."""
+                    return options.get("greeting", "hi") + " " + name
+            '''))
+        broker = build(self.config('[plugins.hello]\ngreeting = "salut"\n', plugins=(), local=("hello",)))
+        self.assertEqual(call(broker, "hello", name="x"), "salut x")
+        self.assertIn("hostbroker_local.hello", sys.modules)
+
+    def test_unsafe_plugin_folder_is_refused(self):
+        cfg = self.config(plugins=(), local=("hello",))
+        (self.tmp / "plugins" / "hello.py").write_text("def register(b, o): pass\n")
+        os.chmod(self.tmp / "plugins", 0o777)
+        with self.assertRaisesRegex(ConfigError, "writable by every user"):
+            build(cfg)
+
+    def test_plugin_folder_in_the_workspace_is_refused(self):
+        cfg = self.config(plugins=(), local=("hello",))
+        text = cfg.read_text().replace('plugin_paths = ["plugins"]',
+                                       f'plugin_paths = ["{self.untrusted}"]')
+        cfg.write_text(text)
+        (self.untrusted / "hello.py").write_text("def register(b, o): pass\n")
+        with self.assertRaisesRegex(ConfigError, "which the agent can write"):
+            build(cfg)
+
+    def test_config_in_the_workspace_is_refused(self):
+        cfg = self.config()
+        moved = self.untrusted / "config.toml"
+        cfg.rename(moved)
+        with self.assertRaisesRegex(ConfigError, "which the agent can write"):
+            build(moved)
+
+    def test_group_writable_private_group_is_accepted(self):
+        cfg = self.config(plugins=())
+        os.chmod(self.tmp / "plugins", 0o775)
+        try:
+            build(cfg)
+        except ConfigError as exc:   # a shared primary group is refused, as it should be
+            self.assertIn("writable by group", str(exc))
+
+    def test_unknown_plugins(self):
+        with self.assertRaisesRegex(ConfigError, "no built-in plugin 'nope'"):
+            build(self.config(plugins=("nope",)))
+        with self.assertRaisesRegex(ConfigError, "local plugin 'nope' not found"):
+            build(self.config(plugins=(), local=("nope",)))
+        with self.assertRaisesRegex(ConfigError, "bad plugin name"):
+            build(self.config(plugins=("../x",)))
+
+
+class Approvals(Base):
+    def setUp(self):
+        super().setUp()
+        build(self.config(plugins=()))
+
+    def test_code_once(self):
+        rid = approvals.request("code", {"x": 1}, "summary", "Do it?")
+        msg = self.sent[-1]
+        self.assertTrue(msg.startswith("Do it?\n\nIf you agree, reply to nanobot"))
+        code = msg.split(f"code {rid} ")[1][:6]
+        self.assertIn(rid, approvals.pending())
+        self.assertEqual(approvals.check("code", rid, code), {"x": 1})
+        with self.assertRaisesRegex(approvals.ApprovalError, "unknown or expired"):
+            approvals.check("code", rid, code)
+        self.assertEqual(stat.S_IMODE((self.state / "approvals.json").stat().st_mode), 0o600)
+
+    def test_wrong_codes_cancel(self):
+        rid = approvals.request("code", {}, "s", "w")
+        for _ in range(3):
+            with self.assertRaisesRegex(approvals.ApprovalError, "wrong code: ask Alex"):
+                approvals.check("code", rid, "000000x")
+        with self.assertRaisesRegex(approvals.ApprovalError, "too many wrong codes"):
+            approvals.check("code", rid, "000000x")
+
+    def test_wrong_kind_and_french(self):
+        build(self.config(plugins=(), language="fr"))
+        rid = approvals.request("agenda", {}, "s", "{owner} literal stays")
+        self.assertIn("{owner} literal stays\n\nSi tu es d'accord, réponds à nanobot", self.sent[-1])
+        with self.assertRaises(approvals.ApprovalError):
+            approvals.check("code", rid, "123456")
+
+    def test_send_failure_drops_the_request(self):
+        def fail(_):
+            raise RuntimeError("no bot")
+        core.telegram_send = fail
+        with self.assertRaisesRegex(approvals.ApprovalError, "could not send the approval code to Alex: no bot"):
+            approvals.request("code", {}, "s", "w")
+        self.assertEqual(approvals.pending(), "no pending approval request")
+
+
+class Root(Base):
+    def fake(self, body: str) -> Path:
+        path = self.tmp / "agent-sudo"
+        path.write_text("#!/bin/bash\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def broker(self, body: str):
+        return build(self.config(f'[plugins.root]\nagent_sudo = "{self.fake(body)}"\n', plugins=("root",)))
+
+    def test_outcomes(self):
+        cases = {
+            'read -r line; echo approved >"$AGENT_SUDO_OUTCOME_FILE"; echo "out $line"; echo err >&2; exit 7':
+                "approved by Alex; exit code 7\n--- stdout ---\nout hi\n--- stderr ---\nerr",
+            'echo denied >"$AGENT_SUDO_OUTCOME_FILE"; exit 77':
+                "Alex's phone denied the request (Deny, or a wrong code); nothing ran.",
+            'echo rootd-unavailable >"$AGENT_SUDO_OUTCOME_FILE"; echo "cannot reach" >&2; exit 69':
+                "phone approval is not available (rootd-unavailable: cannot reach). Give Alex",
+            'echo "crashed" >&2; exit 1':
+                "agent-sudo stopped without reporting an outcome (exit 1): crashed. The command may",
+        }
+        for body, expect in cases.items():
+            out = call(self.broker(body), "root_request", command=["id", "-u"], reason="test", stdin="hi\n")
+            self.assertTrue(out.startswith(expect), (body, out))
+
+    def test_arguments_and_environment(self):
+        b = self.broker('printf "%s\\n" "$@" > "$(dirname "$AGENT_SUDO_OUTCOME_FILE")/../argv-$$" ; '
+                        'cp "$(dirname "$AGENT_SUDO_OUTCOME_FILE")"/../argv-$$ ' + str(self.tmp / "argv") + '; '
+                        'echo "$AGENT_SUDO_BACKEND" > ' + str(self.tmp / "backend") + '; '
+                        'echo approved >"$AGENT_SUDO_OUTCOME_FILE"')
+        call(b, "root_request", command=["apt-get", "install", "jq"], reason="why")
+        self.assertEqual((self.tmp / "argv").read_text().split("\n")[:8],
+                         ["--agent", "nanobot", "--reason", "why", "--timeout", "300", "--", "apt-get"])
+        self.assertEqual((self.tmp / "backend").read_text().strip(), "telegram")
+        self.assertIn("without sudo", call(b, "root_request", command=["sudo", "id"], reason="r"))
+        self.assertIn("reason is required", call(b, "root_request", command=["id"], reason=" "))
+
+    def test_timeout_sends_term(self):
+        fake = self.fake("""trap 'echo interrupted-running >"$AGENT_SUDO_OUTCOME_FILE"; exit 143' TERM; """
+                         "sleep 30 & wait")
+        b = build(self.config(f'[plugins.root]\nagent_sudo = "{fake}"\ntotal_seconds = 1\n',
+                              plugins=("root",)))
+        out = call(b, "root_request", command=["true"], reason="r")
+        self.assertIn("Alex approved it and it started, but this tool stopped waiting", out)
+
+
+class Capture(Base):
+    def test_append_and_unknown(self):
+        inbox = self.tmp / "inbox.md"
+        (self.conf / "capture.json").write_text(json.dumps({"general": str(inbox)}))
+        b = build(self.config(plugins=("capture",)))
+        self.assertIn("note added", call(b, "capture", inbox="general", text="a\nb"))
+        text = inbox.read_text()
+        self.assertTrue(text.startswith("# Notes captured by nanobot"))
+        self.assertIn(") a\n  b\n", text)
+        self.assertIn("unknown inbox", call(b, "capture", inbox="other", text="x"))
+
+
+class CodeTask(Base):
+    def test_request_sends_a_code(self):
+        b = build(self.config(plugins=("codetask",)))
+        self.assertIn("no repo is allowed yet", call(b, "code_task_request", repo="r", task="x" * 40))
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (self.conf / "code-repos.json").write_text(json.dumps({"r": str(repo)}))
+        out = call(b, "code_task_request", repo="r", task="Fix the README typo and check it renders.")
+        self.assertIn("An approval code was sent to Alex", out)
+        self.assertIn("nanobot wants to run Codex on r", self.sent[-1])
+        self.assertIn("repo not allowed", call(b, "code_task_request", repo="x", task="y" * 40))
+
+
+class Calendar(Base):
+    def test_timezone_in_description(self):
+        b = build(self.config('[plugins.calendar]\ntimezone = "Asia/Tokyo"\n', plugins=("calendar",)))
+        tools = {t.name: t.description for t in asyncio.run(b.mcp.list_tools())}
+        self.assertIn("(Asia/Tokyo time)", tools["calendar_event_request"])
+        with self.assertRaises(Exception):
+            build(self.config('[plugins.calendar]\ntimezone = "Nowhere/Land"\n', plugins=("calendar",)))
+
+
+class Example(Base):
+    def test_example_config_and_plugin(self):
+        b = build(ROOT / "examples" / "config.toml")
+        self.assertEqual(call(b, "hello", name="Sam"), "Hello, Sam!")
+        out = call(b, "shout_request", text="ship it")
+        rid = out.split("request_id=")[1].split(".")[0]
+        code = self.sent[-1].split(f"shout {rid} ")[1][:6]
+        self.assertTrue(self.sent[-1].startswith("nanobot wants to shout: ship it"))
+        self.assertEqual(call(b, "shout_run", request_id=rid, code=code), "SHIP IT")
+        tools = {t.name: t.description for t in asyncio.run(b.mcp.list_tools())}
+        self.assertIn("shout → shout_run", tools["approval_pending"])
+
+    def setUp(self):
+        super().setUp()
+        self._env = {k: os.environ.get(k) for k in ("XDG_STATE_HOME", "XDG_CONFIG_HOME")}
+        os.environ["XDG_STATE_HOME"] = str(self.tmp / "xdg-state")
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg-config")
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        super().tearDown()
+
+
+class DedentDoc(unittest.TestCase):
+    def test_like_python_313(self):
+        self.assertEqual(core.dedent_doc("First.\n\n        Second\n          third\n        "),
+                         "First.\n\nSecond\n  third\n")
+        self.assertEqual(core.dedent_doc("One line."), "One line.")
+
+
+if __name__ == "__main__":
+    unittest.main()

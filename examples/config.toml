@@ -1,0 +1,35 @@
+# Example config: copy it next to your own plugins folder and edit.
+# python -m hostbroker --config config.toml --list-tools  shows what nanobot will see.
+
+[broker]
+name = "host"                    # the key in nanobot's tools.mcpServers
+owner = "Alex"                   # named in tool descriptions ("after Alex approves it")
+agent = "nanobot"                # named in approval messages, branches and commits
+language = "en"                  # approval messages: en or fr
+# data_name = "nanobot-host-broker"   # ~/.config/<data_name> and ~/.local/state/<data_name>
+untrusted_paths = ["~/.nanobot/workspace"]   # what the agent can write: no plugin may live there
+plugins = ["root", "codetask", "gmail", "gmail_drafts", "calendar", "github", "capture"]
+plugin_paths = ["plugins"]       # relative to this file
+local_plugins = ["hello"]        # plugins/hello.py
+
+[telegram]                       # where approval codes go: the agent's own bot
+env_file = "~/.env"              # holds TELEGRAM_BOT_TOKEN (read as KEY=VALUE, never run)
+# token_var = "TELEGRAM_BOT_TOKEN"
+# chat_id = "123456789"          # default: the first approved chat in nanobot's pairing.json
+# pairing_file = "~/.nanobot/pairing.json"
+
+[plugins.root]
+# agent_sudo = "~/.local/bin/agent-sudo"
+
+[plugins.codetask]
+# codex = "~/.local/bin/codex"
+# timeout_minutes = 45
+
+[plugins.calendar]
+timezone = "Europe/Berlin"
+
+[plugins.github]
+# owner = "your-github-login"    # default: the account gh is logged in as
+
+[plugins.hello]
+greeting = "Hello"

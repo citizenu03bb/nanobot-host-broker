@@ -1,0 +1,216 @@
+"""Settings, shared helpers and the Broker that plugins register their tools with.
+
+Rules every plugin follows: subprocesses get argument lists, never shell
+strings built from tool input; only code outside the agent-writable workspace
+runs here; outward actions (anything another person sees, or root) need a
+one-time code the owner sends back (approvals.py) or their own approval path.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+
+def xdg_dir(var: str, fallback: str) -> Path:
+    return Path(os.environ.get(var) or Path.home() / fallback)
+
+
+@dataclass
+class Settings:
+    """Values from the config's [broker] and [telegram] tables (see loader.py)."""
+    owner: str = "the user"          # who approves, as tool descriptions name them
+    agent: str = "nanobot"           # the agent, as approval messages name it
+    language: str = "en"             # language of messages sent to the owner: en or fr
+    state_dir: Path = field(default_factory=lambda: xdg_dir("XDG_STATE_HOME", ".local/state") / "nanobot-host-broker")
+    config_dir: Path = field(default_factory=lambda: xdg_dir("XDG_CONFIG_HOME", ".config") / "nanobot-host-broker")
+    max_output: int = 20_000
+    env_file: Path | None = None     # KEY=VALUE file read without a shell (e.g. ~/.env)
+    telegram_token_var: str = "TELEGRAM_BOT_TOKEN"
+    telegram_chat_id: str = ""       # empty: the first approved chat in pairing_file
+    pairing_file: Path = field(default_factory=lambda: Path.home() / ".nanobot" / "pairing.json")
+    telegram_api: str = "https://api.telegram.org"
+
+
+settings = Settings()
+
+
+def fill(text: str) -> str:
+    """Put the owner's and the agent's names into a tool description or message."""
+    return text.replace("{owner}", settings.owner).replace("{agent}", settings.agent)
+
+
+def dedent_doc(doc: str) -> str:
+    """Strip the common indentation of lines after the first, as Python 3.13+ does
+    for docstrings at compile time, so descriptions don't depend on the version."""
+    lines = doc.split("\n")
+    indents = [len(ln) - len(ln.lstrip()) for ln in lines[1:] if ln.strip()]
+    cut = min(indents, default=0)
+    return "\n".join([lines[0]] + [ln[cut:] if ln.strip() else "" for ln in lines[1:]])
+
+
+def t(en: str, fr: str) -> str:
+    """Text for the owner in the configured language."""
+    return fr if settings.language == "fr" else en
+
+
+# ---------------------------------------------------------------- helpers
+
+def cap(text: str, limit: int | None = None) -> str:
+    limit = limit or settings.max_output
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[... truncated, {len(text) - limit} more characters]"
+
+
+def run(argv: list[str], *, timeout: int, stdin: str | None = None,
+        env: dict[str, str] | None = None, cwd: Path | None = None) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(
+            argv, input=stdin, capture_output=True, text=True, timeout=timeout,
+            env=env, cwd=str(cwd) if cwd else None,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
+        )
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout}s"
+    except OSError as exc:
+        return 127, "", str(exc)
+
+
+def env_file_values() -> dict[str, str]:
+    """Parse KEY=VALUE lines of the configured env file without running it as shell."""
+    values: dict[str, str] = {}
+    if not settings.env_file:
+        return values
+    try:
+        lines = settings.env_file.read_text().splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.removeprefix("export ").partition("=")
+        key, val = key.strip(), val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            values[key] = val
+    return values
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    """Replace a private (0600) JSON file atomically, creating its folder 0700."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+@contextmanager
+def write_lock():
+    """One lock for every file write the broker makes, across tools and processes."""
+    settings.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(settings.state_dir / "write.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def md_cell(value: str) -> str:
+    """One Markdown table cell: a single line, no pipe."""
+    value = " ".join((value or "").split())
+    return value.replace("|", "/") or "-"
+
+
+def telegram_send(text: str) -> None:
+    """Send a message to the owner through the agent's own Telegram bot."""
+    var = settings.telegram_token_var
+    token = os.environ.get(var) or env_file_values().get(var)
+    if not token:
+        raise RuntimeError(f"{var} not found")
+    chat = settings.telegram_chat_id
+    if not chat:
+        pairing = read_json(settings.pairing_file, {})
+        chats = (pairing.get("approved") or {}).get("telegram") or []
+        if not chats:
+            raise RuntimeError(f"no approved Telegram chat in {settings.pairing_file.name}")
+        chat = str(chats[0])
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+    req = urllib.request.Request(f"{settings.telegram_api}/bot{token}/sendMessage", data=data)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        body = json.loads(resp.read().decode())
+    if not body.get("ok"):
+        raise RuntimeError(f"Telegram refused the message: {body.get('description')}")
+
+
+# ---------------------------------------------------------------- the broker
+
+class Broker:
+    """What a plugin's register(broker, options) gets.
+
+    broker.tool() registers a function as an MCP tool; its docstring is the
+    description the agent reads, with {owner} and {agent} filled in.
+    broker.approval_kind() declares a kind of one-time-code approval, so the
+    core's approval_pending tool can tell the agent which tool takes the code.
+    """
+
+    def __init__(self, name: str = "host"):
+        self.mcp = FastMCP(name, log_level="WARNING")
+        self.settings = settings
+        self.kinds: list[tuple[str, str]] = []
+
+    def tool(self, name: str | None = None):
+        def register(fn):
+            self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(fn)
+            return fn
+        return register
+
+    def approval_kind(self, kind: str, tool: str) -> None:
+        self.kinds.append((kind, tool))
+
+    def finish(self) -> None:
+        """Register the core tools that depend on what the plugins declared."""
+        if not self.kinds:
+            return
+        from hostbroker import approvals
+        kinds = ", ".join(k for k, _ in self.kinds)
+        mapping = ", ".join(f"{k} → {tool}" for k, tool in self.kinds)
+
+        def approval_pending(kind: str = "") -> str:
+            return approvals.pending(kind.strip())
+
+        approval_pending.__doc__ = f"""List approval requests still waiting for {{owner}}'s code ({kinds}): request_id, kind, excerpt, expiry.
+
+            {{owner}} answers a request on Telegram with "<kind> <request_id> <code>", e.g.
+            "{self.kinds[0][0]} 1a2b3c4d 123456": then call the matching tool
+            ({mapping}) with that request_id and code. If {{owner}} sends a bare
+            6-digit code, call this: with a single pending request use it; with several,
+            ask which one. The request may come from another chat: that is fine. Never
+            shows the codes.
+            """
+        self.tool()(approval_pending)
+
+    def run(self) -> None:
+        self.mcp.run()

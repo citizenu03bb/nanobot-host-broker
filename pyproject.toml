@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nanobot-host-broker"
+dynamic = ["version"]
+description = "Host-side MCP server that gives a sandboxed nanobot a fixed set of tools, with owner approval for outward actions"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.25,<2"]   # tested from 1.25; 2.x renamed FastMCP
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/citizenu03bb/nanobot-host-broker"
+
+[project.scripts]
+nanobot-host-broker = "hostbroker.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "hostbroker.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["hostbroker*"]
