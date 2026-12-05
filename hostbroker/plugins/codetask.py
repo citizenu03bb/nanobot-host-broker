@@ -192,6 +192,8 @@ def register(broker, options: dict) -> None:
         merged. task must be self-contained: what to change, where, and how to check
         it. Sends {owner} a one-time code on Telegram; when {owner} gives it in the
         chat, call code_task_run. Never guess a code. Only when {owner} asked for the change.
+        Codex can change only files inside that repo: if the change belongs elsewhere
+        (another repo, a config file outside any repo), tell {owner} instead of starting.
         """
         return guard(request, repo, task)
 
