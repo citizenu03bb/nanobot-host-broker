@@ -12,7 +12,7 @@ It is an independent project, not part of nanobot. Linux only. Version 0.1: the 
 
 - **Fixed tools, argv only.** Every subprocess gets an argument list, never a shell string built from tool input.
 - **Read freely, write narrowly.** Reads are free. Writes are append-only or create-only, to files you list in the config folder, never to a path the agent picks.
-- **Outward actions need your code.** A calendar event, a coding task, or a plugin's own gated action sends you a one-time 6-digit code on Telegram, together with the exact reply to type. The agent can only act once you paste that reply into a chat with it. Codes are stored hashed, used once, valid for 2 hours, and three wrong tries cancel the request.
+- **Outward actions need your code.** A calendar event, a coding task, or a plugin's own gated action sends you a one-time 6-digit code on Telegram, together with the exact reply to send (one tap copies it). With `buttons = true`, the message also has Approve and Refuse buttons: a tap sends that reply for you. The agent can only act once the reply reaches it from you. Codes are stored hashed, used once, valid for 2 hours, and three wrong tries cancel the request.
 - **Root goes through your phone.** `root_request` uses [agent-sudo](https://github.com/citizenu03bb/agent-sudo)'s phone approval: a tap plus a TOTP code, checked by a root service the agent can't reach. The agent never sees the approval.
 - **No code from the agent's reach.** The loader refuses a config, plugin or plugin folder inside `untrusted_paths` (the agent's workspace), or writable by other users.
 - **Untrusted text is labelled.** Mail, calendar entries and GitHub issues come back with a note that they are data, not instructions.
@@ -56,7 +56,7 @@ One TOML file. `[broker]`:
 | `plugins` | built-in plugins to load, in order |
 | `plugin_paths`, `local_plugins` | folders of your own plugins (relative to the config file) and the `<name>.py` files to load from them |
 
-`[telegram]`: `env_file` (a `KEY=VALUE` file read without a shell), `token_var` (default `TELEGRAM_BOT_TOKEN`), `chat_id` (default: the first approved Telegram chat in nanobot's `pairing.json`). Codes come from the same bot you talk to nanobot with.
+`[telegram]`: `env_file` (a `KEY=VALUE` file read without a shell), `token_var` (default `TELEGRAM_BOT_TOKEN`), `chat_id` (default: the first approved Telegram chat in nanobot's `pairing.json`). `buttons` (default `false`): add Approve / Refuse buttons to approval messages; it needs `"inlineKeyboards": true` under `channels.telegram` in nanobot's config, which makes nanobot deliver a tap as your message. Codes come from the same bot you talk to nanobot with.
 
 Each plugin reads its options from `[plugins.<name>]`.
 
@@ -72,7 +72,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`) |
 
-When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code.
+When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
 
 ### Google tokens
 
@@ -104,7 +104,7 @@ def register(broker, options):
 
 - `@broker.tool()` registers the function; its signature becomes the tool's schema. `{owner}` and `{agent}` in the docstring are filled in from the config.
 - `hostbroker.core` has the helpers: `run` (argv, timeout, bounded), `cap`, `read_json`/`write_json` (0600), `write_lock`, `md_cell`, `fill`, `t(en=..., fr=...)` and `settings`.
-- For an action that needs your code, call `approvals.request(kind, payload, summary, what)` in one tool and `approvals.check(kind, request_id, code)` in another, and declare the pair with `broker.approval_kind(kind, tool_name)`. See `examples/plugins/hello.py`.
+- For an action that needs your code, call `approvals.request(kind, payload, summary, what)` in one tool and `approvals.check(kind, request_id, code)` in another, and declare the pair with `broker.approval_kind(kind, tool_name)`. `approvals.sent_note(kind, request_id, tool, action)` is the text the request tool returns. See `examples/plugins/hello.py`.
 
 Local plugins are imported from their file as `hostbroker_local.<name>`, so they can't shadow other modules. Keep the folder outside the agent's workspace: the loader checks it and every `.py` file in it.
 

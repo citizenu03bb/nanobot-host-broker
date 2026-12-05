@@ -40,6 +40,7 @@ class Settings:
     telegram_chat_id: str = ""       # empty: the first approved chat in pairing_file
     pairing_file: Path = field(default_factory=lambda: Path.home() / ".nanobot" / "pairing.json")
     telegram_api: str = "https://api.telegram.org"
+    telegram_buttons: bool = False   # approval buttons: needs nanobot's telegram.inlineKeyboards
 
 
 settings = Settings()
@@ -144,8 +145,21 @@ def md_cell(value: str) -> str:
     return value.replace("|", "/") or "-"
 
 
-def telegram_send(text: str) -> None:
-    """Send a message to the owner through the agent's own Telegram bot."""
+def utf16_len(text: str) -> int:
+    """Length in UTF-16 code units, the unit of Telegram's entity offsets."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
+                  monospace: str = "") -> None:
+    """Send a message to the owner through the agent's own Telegram bot.
+
+    buttons: rows of (label, data) inline buttons. nanobot (with
+    channels.telegram.inlineKeyboards on) turns a tap into a message from the
+    owner whose text is data, so a button answers as if the owner typed it.
+    monospace: a substring of text (its last occurrence) shown as code, which
+    Telegram copies with one tap.
+    """
     var = settings.telegram_token_var
     token = os.environ.get(var) or env_file_values().get(var)
     if not token:
@@ -157,7 +171,19 @@ def telegram_send(text: str) -> None:
         if not chats:
             raise RuntimeError(f"no approved Telegram chat in {settings.pairing_file.name}")
         chat = str(chats[0])
-    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+    fields = {"chat_id": chat, "text": text}
+    if monospace and monospace in text:
+        at = text.rindex(monospace)
+        fields["entities"] = json.dumps([{"type": "code", "offset": utf16_len(text[:at]),
+                                          "length": utf16_len(monospace)}])
+    if buttons:
+        for row in buttons:
+            for _, data in row:
+                if not 0 < len(data.encode()) <= 64:
+                    raise ValueError(f"button data must be 1 to 64 bytes: {data!r}")
+        fields["reply_markup"] = json.dumps({"inline_keyboard": [
+            [{"text": label, "callback_data": data} for label, data in row] for row in buttons]})
+    data = urllib.parse.urlencode(fields).encode()
     req = urllib.request.Request(f"{settings.telegram_api}/bot{token}/sendMessage", data=data)
     with urllib.request.urlopen(req, timeout=20) as resp:
         body = json.loads(resp.read().decode())
@@ -203,14 +229,25 @@ class Broker:
 
         approval_pending.__doc__ = f"""List approval requests still waiting for {{owner}}'s code ({kinds}): request_id, kind, excerpt, expiry.
 
-            {{owner}} answers a request on Telegram with "<kind> <request_id> <code>", e.g.
-            "{self.kinds[0][0]} 1a2b3c4d 123456": then call the matching tool
-            ({mapping}) with that request_id and code. If {{owner}} sends a bare
-            6-digit code, call this: with a single pending request use it; with several,
-            ask which one. The request may come from another chat: that is fine. Never
-            shows the codes.
+            {{owner}} approves a request on Telegram with "<kind> <request_id> <code>"
+            (typed, or sent by an Approve button), e.g. "{self.kinds[0][0]} 1a2b3c4d 123456":
+            then call the matching tool ({mapping}) with that request_id and code.
+            "refuse <kind> <request_id>" means {{owner}} refused: call approval_refuse.
+            If {{owner}} sends a bare 6-digit code, call this: with a single pending
+            request use it; with several, ask which one. The request may come from
+            another chat: that is fine. Never shows the codes.
             """
         self.tool()(approval_pending)
+
+        def approval_refuse(request_id: str) -> str:
+            return approvals.cancel(request_id)
+
+        approval_refuse.__doc__ = """Cancel a pending approval request because {owner} refused it.
+
+            {owner} refuses with the Refuse button (the message "refuse <kind> <request_id>")
+            or in words. Confirm to {owner} in one line that nothing will run.
+            """
+        self.tool()(approval_refuse)
 
     def run(self) -> None:
         self.mcp.run()

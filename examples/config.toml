@@ -17,6 +17,7 @@ env_file = "~/.env"              # holds TELEGRAM_BOT_TOKEN (read as KEY=VALUE, 
 # token_var = "TELEGRAM_BOT_TOKEN"
 # chat_id = "123456789"          # default: the first approved chat in nanobot's pairing.json
 # pairing_file = "~/.nanobot/pairing.json"
+# buttons = true                 # Approve / Refuse buttons: set nanobot's channels.telegram.inlineKeyboards too
 
 [plugins.root]
 # agent_sudo = "~/.local/bin/agent-sudo"

@@ -107,6 +107,9 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     settings.telegram_token_var = tg.get("token_var", "TELEGRAM_BOT_TOKEN")
     settings.telegram_chat_id = str(tg.get("chat_id", ""))
     settings.pairing_file = _expand(tg.get("pairing_file", "~/.nanobot/pairing.json"))
+    settings.telegram_buttons = tg.get("buttons", False)
+    if not isinstance(settings.telegram_buttons, bool):
+        raise ConfigError(f"{path}: telegram.buttons must be true or false")
     return cfg, untrusted
 
 

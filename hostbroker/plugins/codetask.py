@@ -79,8 +79,7 @@ def request(repo: str, task: str) -> str:
         rid = approvals.request("code", {"repo": repo, "task": task}, f"{repo}: {task[:200]}", what)
     except approvals.ApprovalError as exc:
         raise CodeTaskError(str(exc)) from exc
-    return fill(f"request_id={rid}. An approval code was sent to {{owner}} on Telegram, with the reply "
-                f"\"code {rid} <code>\". Ask {{owner}} for the code; do not run the task without it.")
+    return approvals.sent_note("code", rid, "code_task_run", "run the task")
 
 
 def _alive(pid: int) -> bool:

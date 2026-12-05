@@ -20,7 +20,7 @@ def register(broker, options):
             rid = approvals.request("shout", {"text": text}, text[:100], what)
         except approvals.ApprovalError as exc:
             return str(exc)
-        return f"request_id={rid}. " + fill("Ask {owner} for the code, then call shout_run.")
+        return approvals.sent_note("shout", rid, "shout_run", "shout")
 
     @broker.tool()
     def shout_run(request_id: str, code: str) -> str:

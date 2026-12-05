@@ -12,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,8 +41,13 @@ class Base(unittest.TestCase):
         self.untrusted = self.tmp / "workspace"
         self.untrusted.mkdir()
         self.sent: list[str] = []
+        self.calls: list[dict] = []
         self._send = core.telegram_send
-        core.telegram_send = self.sent.append
+
+        def fake_send(text, buttons=None, monospace=""):
+            self.sent.append(text)
+            self.calls.append({"buttons": buttons, "monospace": monospace})
+        core.telegram_send = fake_send
 
     def tearDown(self):
         core.telegram_send = self._send
@@ -150,6 +156,32 @@ class Approvals(Base):
         with self.assertRaisesRegex(approvals.ApprovalError, "unknown or expired"):
             approvals.check("code", rid, code)
         self.assertEqual(stat.S_IMODE((self.state / "approvals.json").stat().st_mode), 0o600)
+        self.assertEqual(self.calls[-1], {"buttons": None, "monospace": f"code {rid} {code}"})
+
+    def test_buttons(self):
+        build(self.config('[telegram]\nbuttons = true\n', plugins=("codetask",), language="fr"))
+        rid = approvals.request("code", {"x": 1}, "summary", "Do it?")
+        self.assertIn("Touche Approuver ou Refuser", self.sent[-1])
+        (approve, reply), (refuse, refusal) = self.calls[-1]["buttons"][0]
+        self.assertEqual((approve, refuse), ("✅ Approuver", "❌ Refuser"))
+        self.assertEqual(reply, self.calls[-1]["monospace"])
+        self.assertTrue(reply.startswith(f"code {rid} ") and len(reply.encode()) <= 64)
+        self.assertEqual(refusal, f"refuse code {rid}")
+        self.assertEqual(approvals.check("code", rid, reply.split()[2]), {"x": 1})
+
+    def test_buttons_must_be_a_boolean(self):
+        with self.assertRaisesRegex(ConfigError, "telegram.buttons must be true or false"):
+            build(self.config('[telegram]\nbuttons = "yes"\n', plugins=()))
+
+    def test_refuse(self):
+        broker = build(self.config(plugins=("codetask",)))
+        rid = approvals.request("code", {}, "fix the parser", "w")
+        self.assertIn("cancelled code request_id=" + rid, call(broker, "approval_refuse", request_id=rid))
+        self.assertEqual(approvals.pending(), "no pending approval request")
+        self.assertIn("no pending request", call(broker, "approval_refuse", request_id=rid))
+        desc = {t.name: t.description for t in asyncio.run(broker.mcp.list_tools())}
+        self.assertIn('"refuse <kind> <request_id>"', desc["approval_pending"])
+        self.assertIn("because Alex refused", desc["approval_refuse"])
 
     def test_wrong_codes_cancel(self):
         rid = approvals.request("code", {}, "s", "w")
@@ -167,12 +199,54 @@ class Approvals(Base):
             approvals.check("code", rid, "123456")
 
     def test_send_failure_drops_the_request(self):
-        def fail(_):
+        def fail(*_, **__):
             raise RuntimeError("no bot")
         core.telegram_send = fail
         with self.assertRaisesRegex(approvals.ApprovalError, "could not send the approval code to Alex: no bot"):
             approvals.request("code", {}, "s", "w")
         self.assertEqual(approvals.pending(), "no pending approval request")
+
+
+class TelegramSend(Base):
+    def test_payload(self):
+        build(self.config('[telegram]\nchat_id = "42"\n', plugins=()))
+        sent = {}
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        def fake_urlopen(req, timeout):
+            sent.update(urllib.parse.parse_qs(req.data.decode()))
+            return Resp()
+        old = core.urllib.request.urlopen
+        core.urllib.request.urlopen = fake_urlopen
+        os.environ["TELEGRAM_BOT_TOKEN"] = "x"
+        try:
+            self._send("✅ ok\ncode ab 12", buttons=[[("Go", "code ab 12")]], monospace="code ab 12")
+        finally:
+            core.urllib.request.urlopen = old
+            del os.environ["TELEGRAM_BOT_TOKEN"]
+        self.assertEqual(sent["chat_id"], ["42"])
+        # the emoji counts as 1 UTF-16 code unit here (U+2705), the newline as 1
+        self.assertEqual(json.loads(sent["entities"][0]), [{"type": "code", "offset": 5, "length": 10}])
+        self.assertEqual(json.loads(sent["reply_markup"][0]),
+                         {"inline_keyboard": [[{"text": "Go", "callback_data": "code ab 12"}]]})
+        with self.assertRaisesRegex(ValueError, "1 to 64 bytes"):
+            os.environ["TELEGRAM_BOT_TOKEN"] = "x"
+            try:
+                self._send("t", buttons=[[("Go", "x" * 65)]])
+            finally:
+                del os.environ["TELEGRAM_BOT_TOKEN"]
+
+    def test_utf16_offsets(self):
+        self.assertEqual(core.utf16_len("😀a"), 3)
 
 
 class Root(Base):
@@ -241,7 +315,8 @@ class CodeTask(Base):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         (self.conf / "code-repos.json").write_text(json.dumps({"r": str(repo)}))
         out = call(b, "code_task_request", repo="r", task="Fix the README typo and check it renders.")
-        self.assertIn("An approval code was sent to Alex", out)
+        self.assertIn("Alex got the request on Telegram", out)
+        self.assertIn("call code_task_run", out)
         self.assertIn("nanobot wants to run Codex on r", self.sent[-1])
         self.assertIn("repo not allowed", call(b, "code_task_request", repo="x", task="y" * 40))
 

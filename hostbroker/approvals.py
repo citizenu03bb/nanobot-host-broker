@@ -3,9 +3,13 @@
 request() stores a pending request (the code only as a salted hash) and sends
 the owner the code together with its request_id and the exact reply to type,
 so a code pasted into any chat with the agent can be matched to its request
-even when the request came from another session. pending() lists open
-requests (never the code); check() validates a code once and returns the
-stored payload.
+even when the request came from another session. The reply is shown as code
+(one tap copies it), and with [telegram] buttons = true the message also
+carries Approve / Refuse buttons: nanobot delivers a tap as the owner's
+message, so Approve sends the exact reply and Refuse sends
+"refuse <kind> <request_id>". pending() lists open requests (never the code);
+check() validates a code once and returns the stored payload; cancel() drops
+a request the owner refused.
 """
 
 from __future__ import annotations
@@ -45,7 +49,8 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
 
     summary: short English excerpt shown by pending(). what: the description of
     the action that opens the message, in the owner's language (core.t).
-    send: the function that delivers the message (default: core.telegram_send).
+    send: the function that delivers the message, called as send(text, buttons=...,
+    monospace=...) (default: core.telegram_send).
     """
     send = send or core.telegram_send
     rid = secrets.token_hex(4)
@@ -56,18 +61,39 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
                  "salt": salt, "hash": _hash(salt, code), "created": time.time(),
                  "expires": time.time() + TTL_S, "attempts": 0}
     core.write_json(_file(), data)
+    reply = f"{kind} {rid} {code}"
     try:
-        template = fill(t(
-            en=("@WHAT@\n\nIf you agree, reply to {agent} (in any chat):\n@REPLY@\n\n"
-                "Valid for 2 hours, once. Otherwise, ignore this message."),
-            fr=("@WHAT@\n\nSi tu es d'accord, réponds à {agent} (dans n'importe quelle conversation) :\n"
-                "@REPLY@\n\nValable 2 h, une seule fois. Sinon, ignore ce message.")))
-        send(template.replace("@REPLY@", f"{kind} {rid} {code}").replace("@WHAT@", what))
+        if settings.telegram_buttons:
+            template = fill(t(
+                en=("@WHAT@\n\nTap Approve or Refuse. Or reply to {agent} (in any chat):\n@REPLY@\n\n"
+                    "Valid for 2 hours, once."),
+                fr=("@WHAT@\n\nTouche Approuver ou Refuser. Ou réponds à {agent} (dans n'importe quelle "
+                    "conversation) :\n@REPLY@\n\nValable 2 h, une seule fois.")))
+            buttons = [[(t(en="✅ Approve", fr="✅ Approuver"), reply),
+                        (t(en="❌ Refuse", fr="❌ Refuser"), f"refuse {kind} {rid}")]]
+        else:
+            template = fill(t(
+                en=("@WHAT@\n\nIf you agree, reply to {agent} (in any chat):\n@REPLY@\n\n"
+                    "Valid for 2 hours, once. Otherwise, ignore this message."),
+                fr=("@WHAT@\n\nSi tu es d'accord, réponds à {agent} (dans n'importe quelle conversation) :\n"
+                    "@REPLY@\n\nValable 2 h, une seule fois. Sinon, ignore ce message.")))
+            buttons = None
+        text = template.replace("@REPLY@", reply).replace("@WHAT@", what)
+        send(text, buttons=buttons, monospace=reply)
     except Exception as exc:  # noqa: BLE001 - report any delivery failure to the agent
         data.pop(rid, None)
         core.write_json(_file(), data)
         raise ApprovalError(fill("could not send the approval code to {owner}") + f": {exc}") from exc
     return rid
+
+
+def sent_note(kind: str, rid: str, tool: str, action: str) -> str:
+    """What a *_request tool tells the agent once the code is on its way."""
+    via = " (typed, or sent by the Approve button)" if settings.telegram_buttons else ""
+    return fill(f"request_id={rid}. {{owner}} got the request on Telegram. Their approval arrives "
+                f"as the message \"{kind} {rid} <code>\"{via}: then call {tool} with that "
+                f"request_id and code. \"refuse {kind} {rid}\" or a no means: call approval_refuse "
+                f"and stop. Never {action} without the code, and never guess one.")
 
 
 def pending(kind: str = "") -> str:
@@ -99,6 +125,17 @@ def check(kind: str, request_id: str, code: str) -> dict:
     data.pop(request_id, None)
     core.write_json(_file(), data)
     return req["payload"]
+
+
+def cancel(request_id: str) -> str:
+    """Drop a pending request the owner refused. Never runs anything."""
+    request_id = (request_id or "").strip()
+    data = _load()
+    req = data.pop(request_id, None)
+    if not req:
+        return f"no pending request {request_id} (already used, cancelled or expired)"
+    core.write_json(_file(), data)
+    return f"cancelled {req['kind']} request_id={request_id}: {req['summary'][:100]}"
 
 
 def peek(kind: str, request_id: str) -> dict | None:

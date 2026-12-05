@@ -217,9 +217,7 @@ def event_request(title: str, start: str, end: str, location: str, description: 
         rid = approvals.request("agenda", {"event": event}, f"{title} ({when})", what)
     except approvals.ApprovalError as exc:
         raise GWriteError(str(exc)) from exc
-    return (fill(f"request_id={rid}. {{owner}} received a code on Telegram with the reply ")
-            + f"\"agenda {rid} <code>\"; call calendar_event_create with it. Do not create the event "
-            "without it.")
+    return approvals.sent_note("agenda", rid, "calendar_event_create", "create the event")
 
 
 def event_create(request_id: str, code: str) -> str:
