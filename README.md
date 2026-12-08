@@ -71,6 +71,8 @@ Each plugin reads its options from `[plugins.<name>]`.
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`) |
+| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` | `catt`; for `tv_open`, an Android TV box paired once (see [TV](#tv)) |
+| `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 
 When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
 
@@ -85,6 +87,63 @@ python -m hostbroker.google.auth --config config.toml --all    # both
 ```
 
 Each token is refused if Google grants any scope beyond its own. While the OAuth app stays in Google's "Testing" mode, refresh tokens expire after 7 days, so rerun `--all` weekly.
+
+### TV
+
+`tv_cast` plays YouTube links on a Chromecast, or on a TV with Chromecast built in, through [catt](https://github.com/skorokithakis/catt). `tv_control` pauses, seeks or changes the volume. Only the devices in the config, only https links on YouTube (option `allowed_hosts`), and no approval code: the worst case is an unwanted video, which you see and stop.
+
+```bash
+uv tool install catt          # or pipx install catt
+catt scan                     # the names and addresses to put in the config
+```
+
+YouTube auto-dubs videos into the TV app's language, so a French video can play in AI-dubbed English. After each cast, the plugin switches to the video's original track (option `original_audio`, default `true`), as the phone app's audio-track menu does. That runs `hostbroker/helpers/yt_audio.py` with catt's own Python (option `catt_python`, default `~/.local/share/uv/tools/catt/bin/python`). `tv_control` with `original_audio` does the same for the video playing.
+
+DRM services such as Disney+ can't be cast. `tv_open` asks an Android TV box to open a title in its own, signed-in app, through the Android TV remote protocol (the one Google's TV remote app uses), then presses OK to start it. The protocol presses remote keys and opens links only: no shell, no installs. It needs its own environment and a one-time pairing, in which you type the code the TV shows:
+
+```bash
+python3 -m venv ~/.local/share/hostbroker-atv
+~/.local/share/hostbroker-atv/bin/pip install androidtvremote2
+HELPERS=$(~/.nanobot/venv/bin/python -c 'import hostbroker.helpers as h, os; print(os.path.dirname(h.__file__))')
+~/.local/share/hostbroker-atv/bin/python -I "$HELPERS/atv_remote.py" --cert-dir ~/.config/nanobot-host-broker/atv pair --host 192.168.1.21
+```
+
+`--cert-dir` is `<config_dir>/atv` (option `cert_dir`). On a box with `remote = true`, `tv_control`'s play, pause, stop, forward, rewind and home are the remote's keys, so they also work in apps that `tv_open` started.
+
+```toml
+[plugins.tv]
+default = "living"
+# atv_python = "~/.local/share/hostbroker-atv/bin/python"
+
+[plugins.tv.devices]
+living = { name = "Living Room TV", host = "192.168.1.20" }    # name: as `catt scan` shows it
+box = { name = "TV box", host = "192.168.1.21", remote = true }
+
+[plugins.tv.apps.disneyplus]
+label = "Disney+"
+hosts = ["www.disneyplus.com", "disneyplus.com"]
+# title pages and the home page only: an app can't act on a search link, and a made-up
+# search is what an agent produces when its web search fails
+pages = '/(?:[a-z]{2}-[a-z]{2}/?)?(?:(?:browse/entity-[0-9a-f-]{36}|(?:movies|series)/[a-z0-9-]+/[A-Za-z0-9]+)/?)?'
+example = "https://www.disneyplus.com/en-gb/browse/entity-a3ae7371-39a5-4c0b-a1f2-29a70b372848"
+# on a title page, OK twice: from the screensaver the app needs about 12 s, and a newly
+# connected remote's first press may only bring the app's focus back
+autoplay = { key = "DPAD_CENTER", delay = 12, times = 2 }
+```
+
+The box can't report what is on screen, so the tools say a title "should be starting". `tv_control` without a device acts on the TV last used.
+
+## Taking the network away from the sandbox
+
+nanobot's bwrap sandbox limits what the shell sees of the filesystem, but it shares the host's network: a command in it can reach services on `localhost` and on your LAN. `examples/nanobot-bwrap` adds the namespaces nanobot doesn't ask for: no network at all, its own PID, IPC and UTS namespaces, and no nested user namespaces. nanobot's `web_fetch` and `web_search` run outside the sandbox and keep working; what needs the host or the LAN goes through this broker.
+
+nanobot only accepts a launcher owned by root, in folders only root can write:
+
+```bash
+sudo install -o root -g root -m 0755 examples/nanobot-bwrap /usr/local/libexec/nanobot-bwrap
+```
+
+Then set `"sandboxLauncher": "/usr/local/libexec/nanobot-bwrap"` under `tools.exec` in nanobot's config, restart the gateway, and check that `exec` can no longer reach the network (`curl -sS https://example.com` fails).
 
 ## Writing a plugin
 

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Sandbox launcher for nanobot's shell: tools.exec.sandboxLauncher in ~/.nanobot/config.json.
+#
+# nanobot builds the bwrap arguments (what the sandbox sees of the filesystem);
+# this adds the namespaces it does not ask for: no network at all (no services
+# on the host's localhost, no LAN, no internet; nanobot's own web_fetch and
+# web_search run outside the sandbox and keep working), its own PID, IPC and UTS
+# namespaces, and no nested user namespaces.
+#
+# nanobot only accepts a launcher owned by root, in folders only root can
+# write, so that the agent can't replace it:
+#   sudo install -o root -g root -m 0755 nanobot-bwrap /usr/local/libexec/nanobot-bwrap
+exec /usr/bin/bwrap --unshare-user --disable-userns --unshare-net --unshare-pid \
+  --unshare-ipc --unshare-uts --unshare-cgroup-try --hostname nanobot-sandbox "$@"
