@@ -34,3 +34,13 @@ timezone = "Europe/Berlin"
 
 [plugins.hello]
 greeting = "Hello"
+
+# Add "tv" and "deepseek_search" to plugins to use these (README: TV).
+# [plugins.tv]
+# default = "living"
+# [plugins.tv.devices]
+# living = { name = "Living Room TV", host = "192.168.1.20" }
+# box = { name = "TV box", host = "192.168.1.21", remote = true }
+
+# [plugins.deepseek_search]
+# daily_cap = 30                 # paid searches a day; DEEPSEEK_API_KEY in env_file
