@@ -286,6 +286,31 @@ class Root(Base):
         self.assertIn("without sudo", call(b, "root_request", command=["sudo", "id"], reason="r"))
         self.assertIn("reason is required", call(b, "root_request", command=["id"], reason=" "))
 
+    def test_acting_as_the_owner_is_refused(self):
+        b = self.broker('echo approved >"$AGENT_SUDO_OUTCOME_FILE"')
+        refused = [["sh", "-c", "su - alex -c 'pip install x'"],
+                   ["sh", "-c", "set -eu\nsu alex -c true"],
+                   ["sh", "-c", "su -l -c 'id' alex"],
+                   ["runuser", "-u", "alex", "--", "id"],
+                   ["sh", "-c", "sudo -u alex id"],
+                   ["sh", "-c", "sudo -H --user=alex id"],
+                   ["setpriv", "--reuid=1000", "id"],
+                   ["sh", "-c", "systemctl --user restart app.service"],
+                   ["systemctl", "--machine=alex@", "--user", "restart", "app"],
+                   ["sh", "-c", "XDG_RUNTIME_DIR=/run/user/1000 systemctl restart --user app"],
+                   ["systemd-run", "--uid=1000", "id"]]
+        for command in refused:
+            self.assertIn("refused before asking Alex", call(b, "root_request", command=command,
+                                                             reason="r"), command)
+        allowed = [["apt-get", "install", "-y", "sudo"],
+                   ["sh", "-c", "apt-get update && apt-get install -y su-exec"],
+                   ["systemctl", "restart", "nginx.service"],
+                   ["tee", "/etc/sudoers.d/x"],
+                   ["sh", "-c", "journalctl -u ollama --since today | tail"]]
+        for command in allowed:
+            self.assertTrue(call(b, "root_request", command=command, reason="r").startswith(
+                "approved by Alex"), command)
+
     def test_timeout_sends_term(self):
         fake = self.fake("""trap 'echo interrupted-running >"$AGENT_SUDO_OUTCOME_FILE"; exit 143' TERM; """
                          "sleep 30 & wait")
