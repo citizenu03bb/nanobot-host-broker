@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -344,6 +346,44 @@ class CodeTask(Base):
         self.assertIn("call code_task_run", out)
         self.assertIn("nanobot wants to run Codex on r", self.sent[-1])
         self.assertIn("repo not allowed", call(b, "code_task_request", repo="x", task="y" * 40))
+
+    def test_finished_run_is_committed_and_announced_once(self):
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "README").write_text("a\n")
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["add", "README"], check=True)
+        subprocess.run(git + ["commit", "-qm", "init"], check=True)
+        (self.conf / "code-repos.json").write_text(json.dumps({"r": str(repo)}))
+        codex = self.tmp / "codex"   # stands in for `codex exec ... -o <file> <task>`
+        codex.write_text(textwrap.dedent("""\
+            #!/bin/sh
+            # first argument names the binary so the broker sees "codex" in its cmdline
+            while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+            echo b >> README
+            echo "Added a line to README." > "$out"
+            """))
+        codex.chmod(0o755)
+        b = build(self.config(f'[plugins.codetask]\ncodex = "{codex}"\n', plugins=("codetask",)))
+        out = call(b, "code_task_request", repo="r", task="Append a line to README and check it.")
+        rid = out.split("request_id=")[1].split(".")[0]
+        code = re.search(r"\b\d{6}\b", self.sent[-1]).group()
+        started = call(b, "code_task_run", request_id=rid, code=code)
+        self.assertIn("do not poll", started)
+        for _ in range(100):
+            if len(self.sent) > 1:
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(self.sent), 2, self.sent)
+        self.assertIn(f"Codex task {rid} on r finished", self.sent[-1])
+        self.assertIn("1 file(s) changed", self.sent[-1])
+        self.assertIn("Added a line to README.", self.sent[-1])
+        log = subprocess.run(["git", "-C", str(repo), "log", "--oneline", f"nanobot/{rid}"],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertIn(f"code task {rid}", log)
+        report = call(b, "code_task_status", run_id=rid)
+        self.assertIn("README | 1 +", report)
+        self.assertEqual(len(self.sent), 2)   # status does not announce again
 
 
 class Calendar(Base):

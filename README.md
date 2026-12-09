@@ -65,7 +65,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 | Plugin | Tools | Needs |
 |---|---|---|
 | `root` | `root_request` | agent-sudo with its phone approval service; option `agent_sudo` |
-| `codetask` | `code_task_repos`, `code_task_request`, `code_task_run`, `code_task_status` | the Codex CLI; allowed repos in `<config_dir>/code-repos.json` (`{"name": "~/path"}`). Codex runs in a git worktree on a new branch; nothing is pushed or merged |
+| `codetask` | `code_task_repos`, `code_task_request`, `code_task_run`, `code_task_status` | the Codex CLI; allowed repos in `<config_dir>/code-repos.json` (`{"name": "~/path"}`). Codex runs in a git worktree on a new branch; nothing is pushed or merged. When Codex exits, the owner gets one Telegram message with the outcome |
 | `gmail` | `gmail_search`, `gmail_read` | a Google token with `gmail.readonly` only |
 | `gmail_drafts` | `gmail_draft_create` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called |
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
