@@ -2,7 +2,8 @@
 
 code_task_request sends the owner a one-time code on Telegram with the repo
 and the task. code_task_run needs that code; it creates a worktree on a new
-branch `<agent>/<id>` from the repo's HEAD and runs `codex exec -s
+branch `<agent>/<id>` from the repo's default branch (whatever branch the
+checkout is on) and runs `codex exec -s
 workspace-write` there in the background. When Codex exits, the broker commits
 whatever changed on that branch and sends the owner one Telegram message with
 the outcome, so the agent does not have to poll code_task_status. Nothing is ever pushed or merged: the
@@ -59,6 +60,30 @@ def _git(repo: Path, *args: str, timeout: int = 60) -> str:
     return p.stdout
 
 
+def _default_base(repo: Path) -> tuple[str, str]:
+    """(commit, name) a task starts from: the default branch, never whatever
+    branch the owner's checkout happens to be on. The local branch when it
+    exists (it may hold commits not pushed yet), else origin's; main or master
+    without an origin/HEAD; HEAD as a last resort."""
+    def ref(name: str) -> str | None:
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", name + "^{commit}"],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return p.stdout.strip() if p.returncode == 0 else None
+
+    p = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    names = []
+    if p.returncode == 0 and p.stdout.strip().startswith("origin/"):
+        remote = p.stdout.strip()
+        names = [remote.removeprefix("origin/"), remote]
+    for name in names + ["main", "master"]:
+        local = not name.startswith("origin/")
+        sha = ref(("refs/heads/" if local else "refs/remotes/") + name)
+        if sha:
+            return sha, name
+    return _git(repo, "rev-parse", "HEAD").strip(), "HEAD"
+
+
 def repos() -> dict[str, Path]:
     raw = core.read_json(_repos_file(), {})
     return {k: Path(os.path.expanduser(v)) for k, v in raw.items()}
@@ -113,7 +138,7 @@ def run(request_id: str, code: str, codex: Path, timeout_s: int) -> str:
     worktrees = settings.state_dir / "worktrees"
     wt = worktrees / f"{req['repo']}-{request_id}"
     worktrees.mkdir(parents=True, exist_ok=True, mode=0o700)
-    base = _git(repo, "rev-parse", "HEAD").strip()
+    base, base_name = _default_base(repo)
     _git(repo, "worktree", "add", "-b", branch, str(wt), base)
     meta = settings.state_dir / "code-logs" / request_id
     meta.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -124,12 +149,12 @@ def run(request_id: str, code: str, codex: Path, timeout_s: int) -> str:
         proc = subprocess.Popen(argv, cwd=str(wt), stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
     runs[request_id] = {"pid": proc.pid, "repo": req["repo"], "repo_path": str(repo),
-                        "branch": branch, "worktree": str(wt), "base": base,
+                        "branch": branch, "worktree": str(wt), "base": base, "base_name": base_name,
                         "started": time.time(), "state": "running", "task": req["task"][:300]}
     core.write_json(_runs_file(), runs)
     threading.Thread(target=_watch, args=(request_id, proc), daemon=True,
                      name=f"codetask-{request_id}").start()
-    return fill(f"run_id={request_id} started on branch {branch} (up to {timeout_s // 60} "
+    return fill(f"run_id={request_id} started on branch {branch}, from {base_name} (up to {timeout_s // 60} "
                 f"minutes). When it ends, {{owner}} gets one Telegram message with the outcome: "
                 f"do not poll. Whenever {{owner}} asks about this task, call code_task_status "
                 f"first and answer from its result, never from memory.")
@@ -156,12 +181,14 @@ def status(run_id: str) -> str:
         log = (meta / "codex.log").read_text(errors="replace") if (meta / "codex.log").exists() else ""
         last = "(no final message; end of log)\n" + log[-1500:]
     repo = info["repo_path"]
+    onto = info.get("base_name", "HEAD")   # runs from before base_name started from HEAD
     return "\n".join([
-        f"done: branch {info['branch']} in {repo} (not pushed, not merged)",
+        f"done: branch {info['branch']} in {repo}, from {onto} (not pushed, not merged)",
         "", "Files changed:", stat, "", "Codex summary:", last[:4000], "",
         fill("For {owner} to review and merge on the host:"),
-        f"  git -C {repo} diff HEAD...{info['branch']}",
-        f"  git -C {repo} merge {info['branch']}",
+        f"  git -C {repo} diff {onto}...{info['branch']}",
+        f"  git -C {repo} switch {onto} && git -C {repo} merge {info['branch']}"
+        if onto != "HEAD" else f"  git -C {repo} merge {info['branch']}",
         f"  git -C {repo} worktree remove {wt} && git -C {repo} branch -D {info['branch']}",
     ])
 

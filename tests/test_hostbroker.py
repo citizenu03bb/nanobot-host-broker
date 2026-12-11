@@ -385,6 +385,40 @@ class CodeTask(Base):
         self.assertIn("README | 1 +", report)
         self.assertEqual(len(self.sent), 2)   # status does not announce again
 
+    def test_task_starts_from_the_default_branch(self):
+        """The owner's checkout on a feature branch: Codex still starts from main,
+        or from the branch origin/HEAD names, so its branch carries no unmerged work."""
+        git = lambda repo, *a: subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            capture_output=True, text=True, check=True).stdout.strip()
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "README").write_text("a\n")
+        git(repo, "add", "README")
+        git(repo, "commit", "-qm", "init")
+        main = git(repo, "rev-parse", "HEAD")
+        git(repo, "switch", "-qc", "feature")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "unmerged work")
+        from hostbroker.plugins import codetask
+        self.assertEqual(codetask._default_base(repo), (main, "main"))
+        # origin/HEAD wins, and the local branch of that name before origin's copy.
+        origin = self.tmp / "origin"
+        subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(origin)], check=True)
+        git(origin, "symbolic-ref", "HEAD", "refs/heads/feature")
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+        feature = git(clone, "rev-parse", "origin/feature")
+        self.assertEqual(codetask._default_base(clone), (feature, "feature"))
+        git(clone, "switch", "-q", "main")
+        git(clone, "commit", "-q", "--allow-empty", "-m", "local, not pushed")
+        git(clone, "branch", "-D", "feature")
+        self.assertEqual(codetask._default_base(clone), (feature, "origin/feature"))
+        # No main, master or origin: the checkout's HEAD, as before.
+        bare = self.tmp / "other"
+        subprocess.run(["git", "init", "-q", "-b", "trunk", str(bare)], check=True)
+        git(bare, "commit", "-q", "--allow-empty", "-m", "init")
+        self.assertEqual(codetask._default_base(bare), (git(bare, "rev-parse", "HEAD"), "HEAD"))
+
 
 class Calendar(Base):
     def test_timezone_in_description(self):
