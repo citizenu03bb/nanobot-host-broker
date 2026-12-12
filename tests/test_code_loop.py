@@ -396,3 +396,95 @@ echo 'summary' > "$2"
             for callback in self.b.startup:
                 callback()
             thread.assert_not_called()
+
+    def test_acceptance_preview_history_and_inheritance(self):
+        checks = [{"path": "a b", "op": "equals", "value": "original\nadded\n"},
+                  {"path": "a b", "op": "exists"}, {"path": "missing", "op": "absent"},
+                  {"path": "a b", "op": "contains", "value": "added"}]
+        self.tool("request", repo="r", task="Append one line to the tracked file.", acceptance=checks)
+        self.assertIn("Acceptance checks", self.sent[-1])
+        self.assertIn("original\\nadded\\n", self.sent[-1])
+        _, self.rid, code = self.calls[-1]["monospace"].split()
+        self.tool("run", request_id=self.rid, code=code)
+        self.wait(1)
+        self.assertEqual(self.info["tests"], "passed")
+        self.assertEqual(self.info["repo_tests"], "not verified")
+        self.assertIn("criteria 4/4", self.sent[-1])
+        self.follow("echo another >> 'a b'")
+        self.assertEqual(self.info["tests"], "failed")
+        self.assertIn("FAIL", self.tool("diff", run_id=self.rid, view="tests"))
+        self.assertEqual(self.info["history"][0]["acceptance"], checks)
+        self.assertIn("original\\nadded", self.sent[-2])
+        approval = self.request("followup", instruction="keep everything", acceptance=checks[1:])
+        self.assertNotIn("equals", self.sent[-1])
+        self.tool("apply", **approval)
+        self.wait(3)
+        self.assertEqual(self.info["tests"], "passed")
+        self.assertEqual(self.info["history"][2]["acceptance"], checks[1:])
+        self.request("followup", instruction="remove expectations", acceptance=[])
+        self.assertIn("Remove previous checks", self.sent[-1])
+
+    def test_acceptance_rejects_bad_inputs_before_approval(self):
+        for check in (dict(path="/tmp/x", op="exists"), dict(path="../x", op="exists"),
+                      dict(path="a", op="execute"), dict(path="a", op="contains", value=""),
+                      dict(path="a", op="equals", value="x"*3800),
+                      dict(path="a", op="exists", command="true")):
+            result = self.tool("request", repo="r", task="Check that a tracked file exists.", acceptance=[check])
+            self.assertIn("error", result)
+        self.assertEqual(self.sent, [])
+
+    def test_checks_never_follow_links_or_read_worktree(self):
+        (self.repo / "link").symlink_to("a b")
+        self.git("add", "link")
+        self.git("commit", "-qm", "link")
+        (self.repo / "a b").write_text("different")
+        checks = [dict(path="link", op="exists"), dict(path="link", op="contains", value="original"),
+                  dict(path="a b", op="equals", value="original\n"),
+                  dict(path="a b", op="equals", value="original\r\n")]
+        results = ct.codechecks.evaluate(self.repo, "HEAD", checks, ct._git)
+        self.assertEqual([r["passed"] for r in results], [False, False, True, False])
+
+    def test_cache_discard_preserves_real_bytecode_only(self):
+        import py_compile
+        from pathlib import Path
+        (self.repo / ".gitignore").write_text("__pycache__/\n")
+        (self.repo / "sample.py").write_text("pass\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "python")
+        self.start()
+        wt = Path(self.info["worktree"])
+        cache = Path(py_compile.compile(str(wt / "sample.py"), doraise=True))
+        data = cache.read_bytes()
+        approval = self.request("discard")
+        self.assertIn("caches preserved", self.sent[-1])
+        cache.write_bytes(b"important")
+        self.assertIn("ignored files", self.tool("apply", **approval))
+        self.assertTrue(cache.exists())
+        cache.unlink()
+        cache.symlink_to(wt / "sample.py")
+        self.assertIn("ignored files", self.tool("discard", run_id=self.rid, revision=1))
+        cache.unlink()
+        cache.write_bytes(data)
+        self.assertIn("discarded", self.tool("apply", **self.request("discard")))
+        self.assertFalse(wt.exists())
+        saved, = ct._meta(self.rid, 1).glob("bytecode-*/__pycache__/*.pyc")
+        self.assertEqual(saved.read_bytes(), data)
+
+    @unittest.skipUnless(os.getenv("TEST_CODE_BWRAP"), "requires host user namespaces")
+    def test_suite_and_criteria_are_independent(self):
+        self.policy["verify"] = ["sh", "-ec", "echo suite; echo forged > 'a b'"]
+        self.configure()
+        self.start()
+        for rev, value, outcome in [(2, "forged", "failed"), (3, "original", "passed")]:
+            req = self.request("followup", instruction="continue",
+                               acceptance=[dict(path="a b", op="contains", value=value)])
+            self.tool("apply", **req)
+            self.wait(rev)
+            self.assertEqual(self.info["repo_tests"], "passed")
+            self.assertEqual(self.info["tests"], outcome)
+        self.policy["verify"] = ["false"]
+        self.configure()
+        self.follow("exit 0")
+        self.assertEqual(self.info["repo_tests"], "failed")
+        self.assertEqual(self.info["tests"], "failed")
+        self.assertIn("PASS", self.tool("diff", run_id=self.rid, view="tests"))

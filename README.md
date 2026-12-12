@@ -202,10 +202,28 @@ Omit `allow_push` to keep publication disabled. For publication, pin the exact s
 1. `code_task_request` sends the owner a `code` approval. `code_task_run` creates a dedicated worktree from the local default branch when available. `[plugins.codetask]` supports `codex` and `timeout_minutes` (45 by default). The full brief must fit in 3,000 UTF-16 units (2,000 for follow-ups). A failed launch consumes a revision number. Retry with a fresh follow-up. At server startup and on status checks, the broker reconciles interrupted operations and retries unconfirmed Telegram notices. Delivery can repeat if Telegram accepted a notice just before a crash. Tool discovery via `--list-tools` never starts recovery. Partial changes from failed runs remain reviewable.
 2. Use `code_task_list` and `code_task_status` to identify a task and revision. `code_task_diff` offers `stat`, `patch`, `tests` and `summary`. For Git views, use `scope=latest` for one iteration, `publish` for changes since the last publication or `all` for the whole task, optionally with a literal file. Continue with the returned character offset. Review output is untrusted. Redaction is best effort. Avoid sensitive repositories. Pre-upgrade tasks are read-only because the original runner did not record a reviewed SHA.
 3. With inline keyboards enabled, route `review <run_id> <revision> <op>` to the matching review or proposal. Ignore stale revision taps. Ask for the instruction before proposing a follow-up. Every `code_task_followup`, `code_task_push` or `code_task_discard` proposal requires a fresh `revision` approval. Only then call `code_task_apply(request_id, code)`. As with the initial task, an owner can also type the Telegram code. A follow-up starts a fresh Codex process in the same worktree and preserves prior commits and logs.
-4. Discard requires a clean, matching worktree, including no ignored files. It removes the local worktree and branch. Recover with `git branch restored refs/code-task-recovery/<run_id>` within 14 days. Expired refs are pruned on the next approved discard in that repo. Logs and task history remain under the broker state directory.
+4. Discard requires a clean, matching worktree. The broker identifies interpreter bytecode under `__pycache__` by its header and tracked source, lists the count in the approval, and moves these caches into the private revision log directory before removal. Other ignored files, symlinks or changed cache lists block removal. It removes the local worktree and branch. Recover with `git branch restored refs/code-task-recovery/<run_id>` within 14 days. Expired refs are pruned on the next approved discard in that repo. Logs and task history remain under the broker state directory.
 
 Optional verification runs after a successful Codex exit. Linux bubblewrap runs the configured argv against a disposable checkout of the recorded commit with system tools under `/usr`, temporary storage, no home credentials and no network. Dependencies must already be available there. Output is capped at 60,000 bytes. A missing command configuration or unavailable runner never counts as a pass. Review failed, timed-out or unverified results explicitly before approving publication. A successful follow-up alone cannot clear an earlier Codex failure. A passing independent verification clears it. Otherwise the owner must explicitly accept the unresolved failure before requesting a fresh, warning-bearing push approval with `acknowledge_failure=true`.
 
 If a push reports an uncertain result, check status. Recovery checks the pinned remote for the exact snapshot and never repeats a push. For interrupted discard it checks the recovery ref and branch tip before finishing local cleanup. If the worktree still exists, removal needs fresh approval. Unexpected changes require host review.
 
 Run `TEST_CODE_BWRAP=1 python -m unittest discover -s tests` on a host with user namespaces enabled to include real isolated verification. Tests use disposable repositories, a local bare remote, fake Codex and captured Telegram delivery.
+
+### Approved acceptance checks
+
+Both `code_task_request` and `code_task_followup` accept an optional `acceptance` list. Example for a documentation task
+
+```json
+[
+  {"path": "example.md", "op": "equals", "value": "Revision 2\n"},
+  {"path": "README.md", "op": "contains", "value": "example.md"},
+  {"path": "draft.md", "op": "absent"}
+]
+```
+
+The broker shows the complete list before approval. A follow-up inherits checks by default. Supply a replacement list to change them or an explicit empty list to clear them. Up to ten checks fit within a combined 3,650 UTF-16 unit preview. Paths are literal and relative. `exists` requires a regular tracked file. `absent` requires no entry at that path. Text comparisons use the exact UTF-8 bytes of blobs up to 1 MiB, including line endings. Expected values are visible in Telegram and stored with the task. Never include secrets.
+
+Checks read the recorded Git tree independently of the test process. The Tests view reports individual outcomes and repository output. Green covers the checks that ran. A task with only file checks shows the repository suite as unverified. Only a passing repository suite with all approved criteria satisfied clears a prior execution failure.
+
+The owner may set `verify_site_packages` to an installed Python site-packages directory and `verify_packages` to a map of module names to matching package directories with an `__init__.py`. These directories become readable by untrusted tests inside bubblewrap. Use only dependency directories free of credentials. Neither the command nor dependency directories can be supplied through task tools.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 
 from hostbroker import approvals, core
+from hostbroker.plugins import codechecks
 from hostbroker.core import fill, settings, t
 
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
@@ -41,6 +43,8 @@ def _runs_file() -> Path:
 
 def _git(repo: Path, *args: str, timeout: int = 60, index: Path | None = None) -> str:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+    if "commit" in args and "-m" in args:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
     if index:
         env["GIT_INDEX_FILE"] = str(index)
     p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace",
@@ -85,7 +89,7 @@ def _policy(name):
     return value if isinstance(value, dict) else {}
 
 
-def request(repo: str, task: str) -> str:
+def request(repo: str, task: str, acceptance=None) -> str:
     known = repos()
     if not known:
         raise CodeTaskError(fill(f"no repo is allowed yet: {{owner}} lists them in {_repos_file()}"))
@@ -102,8 +106,11 @@ def request(repo: str, task: str) -> str:
         en=f"{{agent}} wants to run Codex on {repo} (new branch, nothing is pushed or merged).",
         fr=f"{{agent}} veut lancer Codex sur {repo} (nouvelle branche, rien n'est poussé ni fusionné)."))
     what += t(en="\n\nTask: ", fr="\n\nTâche : ") + task
+    checks = acceptance or []
+    what = codechecks.preview(what, checks, t("Acceptance checks", "Critères d’acceptation"))
     try:
-        rid = approvals.request("code", {"repo": repo, "task": task, "path": str(known[repo])}, f"{repo}: {task[:200]}", what)
+        payload = dict(repo=repo, task=task, path=str(known[repo]), acceptance=checks)
+        rid = approvals.request("code", payload, f"{repo}: {task[:200]}", what)
     except approvals.ApprovalError as exc:
         raise CodeTaskError(str(exc)) from exc
     return approvals.sent_note("code", rid, "code_task_run", "run the task")
@@ -181,14 +188,30 @@ def _verify(wt, meta, policy):
     if not isinstance(command, list) or not all(isinstance(x, str) for x in command):
         raise CodeTaskError("verify must be an argv list")
     seconds = min(1800, max(1, int(policy.get("verify_timeout_seconds", 300))))
+    # Optional dependencies are configured on the host only. No path comes from the task.
+    mounts = []
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "USER": "runner", "LANG": "C.UTF-8"}
+    if site := policy.get("verify_site_packages"):
+        directory = Path(site).expanduser().resolve(strict=True)
+        if directory.name != "site-packages" or not directory.is_dir():
+            raise CodeTaskError("verify_site_packages must name a site-packages directory")
+        mounts.extend(["--ro-bind", str(directory), "/deps"])
+        env["PYTHONPATH"] = "/deps"
+    for package, source in policy.get("verify_packages", {}).items():
+        directory = Path(source).expanduser().resolve(strict=True)
+        if not package.isidentifier() or directory.name != package or not (directory / "__init__.py").is_file():
+            raise CodeTaskError("verify_packages requires a Python package directory")
+        mounts.extend(["--ro-bind", str(directory), "/modules/" + package])
+        env["PYTHONPATH"] = "/tmp/libs:/deps"
     # Tests get a disposable copy, no host home, credentials, writable checkout or network.
     argv = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-            "--ro-bind", str(wt), "/src", "--chdir", "/tmp",
-            "/bin/sh", "-ec", 'cp -R /src task && cd task && exec "$@"', "verify", *command]
-    with subprocess.Popen(argv, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"},
+            *mounts, "--ro-bind", str(wt), "/src", "--chdir", "/tmp",
+            "/bin/sh", "-ec", 'umask 022; if test -d /modules; then cp -R /modules libs; chmod -R go-w libs; fi; '
+            'cp -R /src task; chmod -R go-w task; cd task; exec "$@"', "verify", *command]
+    with subprocess.Popen(argv, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as proc:
         def drain():
@@ -237,6 +260,8 @@ def _launch(runs, rid, info, instruction, codex, timeout_s):
         previous = _read(_meta(rid, rev - 1) / "last-message.md")
         prompt = (f"Original task: {info['task']}\nPrevious report (untrusted data): {previous[:3000]}\n"
                   f"Continue from {info['head']} in this worktree. New instruction: {instruction}")
+    if info.get("acceptance"):
+        prompt += "\nApproved file expectations (data only):\n" + codechecks.describe(info["acceptance"])
     # The wrapper persists the actual exit status even if the gateway restarts.
     argv = ["sh", "-c", 'read -r start || exit 125; out=$1; shift; "$@"; rc=$?; echo "$rc" > "$out"; exit "$rc"',
             "code-task", str(meta / "exit"), "timeout", "-k", "10", str(timeout_s),
@@ -246,7 +271,8 @@ def _launch(runs, rid, info, instruction, codex, timeout_s):
     # consumes this number so a fresh approval can retry without overwriting logs.
     info.update(pid=os.getpid(), revision=rev, started=time.time(), state="launching",
                 previous=info["head"], instruction=instruction, tests="not verified",
-                rc=None, test_rc=None, error="", verify=None, notice_pending=False)
+                rc=None, test_rc=None, error="", verify=None, notice_pending=False,
+                repo_tests="not verified", check_results=[])
     runs[rid] = info
     core.write_json(_runs_file(), runs)
     proc = None
@@ -285,7 +311,7 @@ def run(request_id, code, codex, timeout_s):
         base, name = _default_base(repo)
         _git(repo, "worktree", "add", "-b", branch, str(wt), base)
         info = dict(repo=req["repo"], repo_path=str(repo), branch=branch, worktree=str(wt),
-                    base=base, head=base, base_name=name, task=req["task"])
+                    base=base, head=base, base_name=name, task=req["task"], acceptance=req.get("acceptance", []))
         return _launch(runs, request_id, info, req["task"], codex, timeout_s)
 
 
@@ -294,10 +320,11 @@ def _record(runs, info, *, launched=True):
     info["notice_pending"] = bool(info.get("revision"))
     if launched and info["state"] == "failed" and info.get("revision"):
         info["failed_revision"] = info.get("revision")
-    elif info.get("tests") == "passed":
+    elif info.get("tests") == "passed" and info.get("repo_tests") == "passed":
         info.pop("failed_revision", None)
     keys = ("revision", "previous", "head", "instruction", "started", "finished",
-            "state", "rc", "tests", "test_rc", "error", "verify")
+            "state", "rc", "tests", "test_rc", "error", "verify",
+            "acceptance", "check_results", "repo_tests")
     info.setdefault("history", []).append({k: info.get(k) for k in keys})
     core.write_json(_runs_file(), runs)
     return info
@@ -324,7 +351,7 @@ def _finish(rid, rev, rc):
             _check(rid, info)
             policy = _policy(info["repo"])
             info["verify"] = policy.get("verify")
-            if rc != 0 or not info["verify"]:
+            if rc != 0 or not (info["verify"] or info.get("acceptance")):
                 info["state"] = "ready" if rc == 0 else "failed"
                 return _record(runs, info)
             info.update(state="verifying", pid=os.getpid())
@@ -332,22 +359,31 @@ def _finish(rid, rev, rc):
         except Exception as exc:
             info.update(state="failed", error=_safe(str(exc))[:300])
             return _record(runs, info)
+    results = []
     try:
-        # Build from the recorded commit even if the live index changes during verification.
-        with tempfile.TemporaryDirectory() as tmp:
-            index = Path(tmp) / "index"
-            copy = Path(tmp) / "source"
-            copy.mkdir()
-            _git(wt, "read-tree", info["head"], index=index)
-            _git(wt, "checkout-index", "--all", "--prefix=" + str(copy) + "/", index=index)
-            tests, test_rc = _verify(copy, _meta(rid, rev), policy)
+        results = codechecks.evaluate(wt, info["head"], info.get("acceptance", []), _git)
+        repo_tests, test_rc = "not verified", None
+        if info["verify"]:
+            with tempfile.TemporaryDirectory() as tmp:
+                index = Path(tmp) / "index"
+                copy = Path(tmp) / "source"
+                copy.mkdir()
+                _git(wt, "read-tree", info["head"], index=index)
+                _git(wt, "checkout-index", "--all", "--prefix=" + str(copy) + "/", index=index)
+                repo_tests, test_rc = _verify(copy, _meta(rid, rev), policy)
         error = ""
     except Exception as exc:
-        tests, test_rc, error = "not verified", None, _safe(str(exc))[:300]
+        repo_tests, test_rc, error = "not verified", None, _safe(str(exc))[:300]
+    tests = repo_tests
+    if any(not result["passed"] for result in results):
+        tests = "failed"
+    elif results and not info["verify"] and not error:
+        tests = "passed"
     with core.write_lock():
         runs = _runs()
         info = runs[rid]
-        info.update(state="ready", tests=tests, test_rc=test_rc, error=error)
+        info.update(state="ready", tests=tests, test_rc=test_rc, error=error,
+                    repo_tests=repo_tests, check_results=results)
         return _record(runs, info)
 
 
@@ -411,12 +447,23 @@ def _notice(rid, info):
 
 def _line(rid, info):
     published = info.get("published")
-    tests = info.get("tests", "not verified")
-    if settings.language == "fr":
-        tests = {"not verified": "non vérifiés", "passed": "réussis", "failed": "échec",
-                 "timed out": "délai dépassé"}.get(tests, tests)
+    def label(value):
+        if settings.language != "fr":
+            return value
+        return {"not verified": "non vérifiés", "passed": "réussis", "failed": "échec",
+                "timed out": "délai dépassé"}.get(value, value)
+
+    result = info.get("tests", "not verified")
+    icon = {"passed": "🟢", "failed": "🔴", "timed out": "🟠"}.get(result, "⚪")
+    tests = f"{icon} {label(result)}"
+    results = info.get("check_results", [])
+    detail = ""
+    if info.get("acceptance"):
+        count = sum(r["passed"] for r in results)
+        detail = f" · {t('criteria', 'critères')} {count}/{len(info['acceptance'])}"
+        detail += f" · {t('repository', 'dépôt')} {label(info.get('repo_tests', 'not verified'))}"
     return (f"{info['repo']} · {info['branch']} · r{info.get('revision', 0)} "
-            f"{info.get('head', '')[:12]} · {info['state']} · tests: {tests}"
+            f"{info.get('head', '')[:12]} · {info['state']} · tests: {tests}{detail}"
             + (f" · pushed {published[:12]}" if published else "")
             + (f" · unresolved failure r{info['failed_revision']}" if info.get("failed_revision") else "")
             + (" · legacy read-only" if not info.get("revision") else ""))
@@ -479,8 +526,15 @@ def _render(rid, info, view, scope="all", file="", offset=0):
         raise CodeTaskError("use all, latest or publish and a nonnegative offset")
     meta = _meta(rid, info.get("revision", 0))
     if view == "tests":
-        body = (f"{info.get('tests', 'not verified')} · exit {info.get('test_rc')} · {info.get('verify')}\n"
-                + _read(meta / "tests.log"))
+        suite = info.get("repo_tests", info.get("tests", "not verified"))
+        body = f"Repository: {suite}"
+        if info.get("verify"):
+            body += f" · exit {info.get('test_rc')} · {info['verify']}"
+        for i, check in enumerate(info.get("acceptance", [])):
+            results = info.get("check_results", [])
+            outcome = ("PASS" if results[i]["passed"] else "FAIL") if i < len(results) else "NOT RUN"
+            body += f"\n{outcome} {codechecks.describe([check])}"
+        body += "\n" + info.get("error", "") + "\n" + _read(meta / "tests.log")
     elif view == "summary":
         body = _read(meta / "last-message.md") or "(no final message)"
     elif view in ("stat", "patch"):
@@ -624,6 +678,45 @@ def _reconcile(rid):
         return info
 
 
+def _bytecode(wt):
+    """Only allow normal interpreter caches backed by a tracked Python source."""
+    ignored = _git(wt, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    paths = []
+    for name in ignored.split("\0"):
+        if not name:
+            continue
+        path = wt / name
+        try:
+            if (path.parent.name != "__pycache__" or not name.endswith(".pyc")
+                    or path.resolve() != path or not path.is_file()):
+                raise ValueError
+            source = Path(importlib.util.source_from_cache(str(path)))
+            if (not source.is_file() or source.is_symlink() or
+                    not _git(wt, "--literal-pathspecs", "ls-files", "--", str(source.relative_to(wt)))):
+                raise ValueError
+            with path.open("rb") as stream:
+                if stream.read(4) != importlib.util.MAGIC_NUMBER:
+                    raise ValueError
+        except (ValueError, OSError):
+            raise CodeTaskError("ignored files present; review on host") from None
+        paths.append(name)
+    return paths
+
+
+def _save_bytecode(rid, info, req):
+    wt = _check(rid, info)
+    paths = _bytecode(wt)
+    if paths != req.get("bytecode", []):
+        raise CodeTaskError("ignored files changed; request fresh approval")
+    if paths:
+        backup = Path(tempfile.mkdtemp(prefix="bytecode-", dir=_meta(rid, info["revision"])))
+        for name in paths:
+            (backup / name).parent.mkdir(parents=True, exist_ok=True)
+            (wt / name).rename(backup / name)
+        if _bytecode(wt):
+            raise CodeTaskError("new caches appeared; review on host")
+
+
 def _execute(runs, rid, info, req):
     repo = Path(info["repo_path"])
     if req["action"] == "push":
@@ -639,6 +732,7 @@ def _execute(runs, rid, info, req):
                  "--", req["url"], req["candidate"] + ":" + ref)
             _published(rid, info)
         else:
+            _save_bytecode(rid, info, req)
             recovery = f"refs/code-task-recovery/{rid}"
             existing = _ref(repo, recovery)
             _git(repo, "update-ref", recovery, info["head"], info["head"] if existing else "")
@@ -668,13 +762,12 @@ def _snapshot(rid, info, action, revision):
         if info.get("published") and info.get("published_url") != payload["url"]:
             raise CodeTaskError("previous publication destination changed")
         payload["failed_revision"] = info.get("failed_revision")
-    if action == "discard" and _git(Path(info["worktree"]), "ls-files", "--others", "--ignored",
-                                    "--exclude-standard"):
-        raise CodeTaskError("ignored files present; review on host")
+    if action == "discard":
+        payload["bytecode"] = _bytecode(Path(info["worktree"]))
     return payload
 
 
-def propose(rid, revision, action, instruction="", acknowledge_failure=False):
+def propose(rid, revision, action, instruction="", acknowledge_failure=False, acceptance=None):
     info = _current(rid)
     payload = _snapshot(rid, info, action, revision)
     label = t(action.upper(), {"followup": "CONTINUER", "discard": "ABANDONNER", "push": "PUBLIER"}[action])
@@ -683,7 +776,11 @@ def propose(rid, revision, action, instruction="", acknowledge_failure=False):
         if not instruction.strip() or core.utf16_len(instruction) > 2000:
             raise CodeTaskError("provide a follow-up instruction (1–2000 characters)")
         payload["instruction"] = instruction
+        payload["acceptance"] = info.get("acceptance", []) if acceptance is None else acceptance
         what += instruction
+        if info.get("acceptance") and not payload["acceptance"]:
+            what += t("\nRemove previous checks", "\nSupprimer les critères précédents")
+        what = codechecks.preview(what, payload["acceptance"], t("Acceptance checks", "Critères d’acceptation"))
     elif action == "push":
         if info.get("failed_revision"):
             if not acknowledge_failure:
@@ -698,6 +795,9 @@ def propose(rid, revision, action, instruction="", acknowledge_failure=False):
             what += t("\n⚠ Approve push without passing tests?", "\n⚠ Publier sans tests réussis ?")
     else:
         what += _diff(info, "--shortstat", "all", "") + "\n"
+        if payload["bytecode"]:
+            what += t("Python caches preserved separately", "Caches Python mis de côté")
+            what += f" ({len(payload['bytecode'])})\n"
         what += t("Remove local worktree and branch only. Recovery ref for 14 days.",
                   "Supprimer le worktree et la branche locale. Récupération pendant 14 jours.")
     req = approvals.request("revision", payload, f"{action} {_line(rid, info)}", what)
@@ -715,6 +815,7 @@ def apply(request_id, code, codex, timeout_s):
             raise CodeTaskError("stale approval; request again")
         if action == "followup":
             _idle(runs)
+            info["acceptance"] = req.get("acceptance", info.get("acceptance", []))
             return _launch(runs, rid, info, req["instruction"], codex, timeout_s)
         _execute(runs, rid, info, req)
         return _line(rid, info)
@@ -758,17 +859,19 @@ def register(broker, options: dict) -> None:
         return "\n".join(f"{k} → {v}" for k, v in sorted(repos().items())) or "(no repo allowed)"
 
     @broker.tool()
-    def code_task_request(repo: str, task: str) -> str:
+    def code_task_request(repo: str, task: str, acceptance: list[dict[str, str]] | None = None) -> str:
         """Ask {owner} to approve a coding task for Codex on one of their repos (see code_task_repos).
 
         Codex works in a separate git worktree on a new branch; nothing is pushed or
         merged. Limit the full brief to 3000 UTF-16 units. Include what to change, where, and how to check
-        it. Sends {owner} a one-time code on Telegram; when {owner} gives it in the
+        it. Optional acceptance is up to ten file checks with path and op (exists, absent,
+        equals or contains). Include value for equals/contains, including exact newlines.
+        Sends {owner} a one-time code on Telegram; when {owner} gives it in the
         chat, call code_task_run. Never guess a code. Only when {owner} asked for the change.
         Codex can change only files inside that repo: if the change belongs elsewhere
         (another repo, a config file outside any repo), tell {owner} instead of starting.
         """
-        return guard(request, repo, task)
+        return guard(request, repo, task, acceptance)
 
     @broker.tool()
     def code_task_run(request_id: str, code: str) -> str:
@@ -800,9 +903,12 @@ def register(broker, options: dict) -> None:
         return guard(review, run_id, view, scope, file, offset)
 
     @broker.tool()
-    def code_task_followup(run_id: str, revision: int, instruction: str) -> str:
-        """Ask {owner} to approve more Codex work on this exact revision, same worktree."""
-        return guard(propose, run_id, revision, "followup", instruction)
+    def code_task_followup(run_id: str, revision: int, instruction: str,
+                           acceptance: list[dict[str, str]] | None = None) -> str:
+        """Ask {owner} to approve more Codex work on this exact revision, same worktree.
+        Omit acceptance to retain checks, supply a replacement list as in code_task_request or [] to clear.
+        """
+        return guard(propose, run_id, revision, "followup", instruction, False, acceptance)
 
     @broker.tool()
     def code_task_push(run_id: str, revision: int, acknowledge_failure: bool = False) -> str:
