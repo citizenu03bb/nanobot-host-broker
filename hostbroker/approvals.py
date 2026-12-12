@@ -14,6 +14,8 @@ a request the owner refused.
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import hashlib
 import hmac
 import secrets
@@ -44,6 +46,18 @@ def _hash(salt: str, code: str) -> str:
     return hashlib.sha256(f"{salt}:{code}".encode()).hexdigest()
 
 
+def _serialized(fn):
+    """Serialize shared approval transactions even across concurrent MCP processes."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        settings.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (settings.state_dir / "approvals.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return fn(*args, **kwargs)
+    return locked
+
+
+@_serialized
 def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str:
     """Create a request and send the owner its code. Returns the request_id.
 
@@ -106,6 +120,7 @@ def pending(kind: str = "") -> str:
     return "\n".join(rows) or "no pending approval request"
 
 
+@_serialized
 def check(kind: str, request_id: str, code: str) -> dict:
     """Validate a code once; returns the payload and deletes the request."""
     request_id = (request_id or "").strip()
@@ -127,6 +142,7 @@ def check(kind: str, request_id: str, code: str) -> dict:
     return req["payload"]
 
 
+@_serialized
 def cancel(request_id: str) -> str:
     """Drop a pending request the owner refused. Never runs anything."""
     request_id = (request_id or "").strip()

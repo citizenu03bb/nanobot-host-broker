@@ -205,6 +205,7 @@ class Broker:
     def __init__(self, name: str = "host"):
         self.mcp = FastMCP(name, log_level="WARNING")
         self.settings = settings
+        self.startup = []
         self.kinds: list[tuple[str, str]] = []
 
     def tool(self, name: str | None = None):
@@ -250,4 +251,6 @@ class Broker:
         self.tool()(approval_refuse)
 
     def run(self) -> None:
+        for callback in self.startup:
+            callback()
         self.mcp.run()

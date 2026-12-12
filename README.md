@@ -65,7 +65,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 | Plugin | Tools | Needs |
 |---|---|---|
 | `root` | `root_request` | agent-sudo with its phone approval service; option `agent_sudo` |
-| `codetask` | `code_task_repos`, `code_task_request`, `code_task_run`, `code_task_status` | the Codex CLI; allowed repos in `<config_dir>/code-repos.json` (`{"name": "~/path"}`). Codex runs in a git worktree on a new branch; nothing is pushed or merged. When Codex exits, the owner gets one Telegram message with the outcome |
+| `codetask` | `code_task_repos/request/run/status/list/diff/followup/push/discard/apply` | Codex CLI, Git, optional bubblewrap verification. See [Code tasks](#code-tasks) |
 | `gmail` | `gmail_search`, `gmail_read` | a Google token with `gmail.readonly` only |
 | `gmail_drafts` | `gmail_draft_create` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called |
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
@@ -178,3 +178,34 @@ Hermetic: no network, no Telegram, no Google, no real agent-sudo or Codex.
 ## License
 
 MIT
+
+## Code tasks
+
+Owner-managed `<config_dir>/code-repos.json` accepts existing path strings and optional per-repository settings.
+
+```json
+{
+  "local": "~/Projects/local",
+  "demo": {
+    "path": "~/Projects/demo",
+    "verify": ["python3", "-m", "unittest", "discover", "-s", "tests"],
+    "verify_timeout_seconds": 300,
+    "allow_push": true,
+    "push_remote": "origin",
+    "push_url": "git@example.org:owner/demo.git"
+  }
+}
+```
+
+Omit `allow_push` to keep publication disabled. For publication, pin the exact single credential-free push URL. The broker checks that the original base is reachable from the remote default HEAD using locally available objects. An unknown remote tip requires a host-side fetch and a new request. Local iterations stay local. The approval identifies both the reviewed local SHA and a snapshot commit with the same tree. Its sole parent is the original public base or the last approved publication. Identical trees are refused. Push targets only that approved snapshot on `<agent>/<run_id>`, with no force, merge or remote deletion.
+
+1. `code_task_request` sends the owner a `code` approval. `code_task_run` creates a dedicated worktree from the local default branch when available. `[plugins.codetask]` supports `codex` and `timeout_minutes` (45 by default). The full brief must fit in 3,000 UTF-16 units (2,000 for follow-ups). A failed launch consumes a revision number. Retry with a fresh follow-up. At server startup and on status checks, the broker reconciles interrupted operations and retries unconfirmed Telegram notices. Delivery can repeat if Telegram accepted a notice just before a crash. Tool discovery via `--list-tools` never starts recovery. Partial changes from failed runs remain reviewable.
+2. Use `code_task_list` and `code_task_status` to identify a task and revision. `code_task_diff` offers `stat`, `patch`, `tests` and `summary`. For Git views, use `scope=latest` for one iteration, `publish` for changes since the last publication or `all` for the whole task, optionally with a literal file. Continue with the returned character offset. Review output is untrusted. Redaction is best effort. Avoid sensitive repositories. Pre-upgrade tasks are read-only because the original runner did not record a reviewed SHA.
+3. With inline keyboards enabled, route `review <run_id> <revision> <op>` to the matching review or proposal. Ignore stale revision taps. Ask for the instruction before proposing a follow-up. Every `code_task_followup`, `code_task_push` or `code_task_discard` proposal requires a fresh `revision` approval. Only then call `code_task_apply(request_id, code)`. As with the initial task, an owner can also type the Telegram code. A follow-up starts a fresh Codex process in the same worktree and preserves prior commits and logs.
+4. Discard requires a clean, matching worktree, including no ignored files. It removes the local worktree and branch. Recover with `git branch restored refs/code-task-recovery/<run_id>` within 14 days. Expired refs are pruned on the next approved discard in that repo. Logs and task history remain under the broker state directory.
+
+Optional verification runs after a successful Codex exit. Linux bubblewrap runs the configured argv against a disposable checkout of the recorded commit with system tools under `/usr`, temporary storage, no home credentials and no network. Dependencies must already be available there. Output is capped at 60,000 bytes. A missing command configuration or unavailable runner never counts as a pass. Review failed, timed-out or unverified results explicitly before approving publication. A successful follow-up alone cannot clear an earlier Codex failure. A passing independent verification clears it. Otherwise the owner must explicitly accept the unresolved failure before requesting a fresh, warning-bearing push approval with `acknowledge_failure=true`.
+
+If a push reports an uncertain result, check status. Recovery checks the pinned remote for the exact snapshot and never repeats a push. For interrupted discard it checks the recovery ref and branch tip before finishing local cleanup. If the worktree still exists, removal needs fresh approval. Unexpected changes require host review.
+
+Run `TEST_CODE_BWRAP=1 python -m unittest discover -s tests` on a host with user namespaces enabled to include real isolated verification. Tests use disposable repositories, a local bare remote, fake Codex and captured Telegram delivery.

@@ -82,8 +82,8 @@ class Loader(Base):
         self.assertIn("Alex", tools["root_request"].description)
         self.assertNotIn("{owner}", json.dumps({k: v.description for k, v in tools.items()}))
         desc = tools["approval_pending"].description
-        self.assertIn("(code, agenda)", desc)
-        self.assertIn("code → code_task_run, agenda → calendar_event_create", desc)
+        self.assertIn("(code, revision, agenda)", desc)
+        self.assertIn("code → code_task_run, revision → code_task_apply, agenda → calendar_event_create", desc)
 
     def test_no_approval_tool_without_gated_plugins(self):
         broker = build(self.config(plugins=("gmail", "github")))
