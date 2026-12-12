@@ -27,8 +27,8 @@ def call(broker, tool: str, **args) -> str:
     return res[0].text
 
 
-def run_git(cwd: Path, *args: str) -> str:
-    env = dict(
+def _git_env() -> dict[str, str]:
+    return dict(
         os.environ,
         GIT_AUTHOR_NAME="Tester",
         GIT_AUTHOR_EMAIL="tester@example.org",
@@ -39,11 +39,14 @@ def run_git(cwd: Path, *args: str) -> str:
         GIT_TERMINAL_PROMPT="0",
         LC_ALL="C",
     )
+
+
+def run_git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
-        env=env,
+        env=_git_env(),
         check=True,
         stdin=subprocess.DEVNULL,
     )
@@ -284,8 +287,11 @@ class GitReleaseTests(unittest.TestCase):
             ["git", "-C", str(repo), "merge", "side"],
             capture_output=True,
             text=True,
+            env=_git_env(),
+            stdin=subprocess.DEVNULL,
         )
-        self.assertNotEqual(merge_res.returncode, 0)
+        self.assertEqual(merge_res.returncode, 1, merge_res.stdout + merge_res.stderr)
+        self.assertIn("CONFLICT", merge_res.stdout + merge_res.stderr)
 
         self._write_repos({"wt-repo": str(repo)})
         broker = build(self.cfg_path)
