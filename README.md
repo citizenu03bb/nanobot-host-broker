@@ -70,7 +70,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 | `gmail_drafts` | `gmail_draft_create` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called |
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
-| `capture` | `capture_inboxes`, `capture` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`) |
+| `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
 | `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` | `catt`; for `tv_open`, an Android TV box paired once (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 
