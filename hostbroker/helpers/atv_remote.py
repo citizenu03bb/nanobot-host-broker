@@ -9,7 +9,10 @@ environment, so androidtvremote2 and its protobuf stay out of nanobot's:
     ~/.local/share/hostbroker-atv/bin/python -I atv_remote.py --cert-dir DIR pair --host IP
 
     pair   --host IP           once, by the owner in a terminal: the TV shows a code
-    key    --host IP -- NAME   a remote key: MEDIA_PLAY, MEDIA_PAUSE, HOME, DPAD_CENTER...
+    key    --host IP [--times N --interval S] -- NAME
+                               a remote key: MEDIA_PLAY, MEDIA_PAUSE, HOME, VOLUME_UP...
+    mute   --host IP --state mute|unmute
+                               mute/unmute via VOLUME_MUTE (idempotent if the TV reports mute state)
     link   --host IP [--press KEY --delay S --times N] -- URL
                                open an app link (the app that handles it opens it), then
                                press KEY N times on the same connection, S seconds later
@@ -79,7 +82,28 @@ async def act(args) -> int:
     remote = await connected(args)
     try:
         if args.cmd == "key":
-            remote.send_key_command(args.name)
+            times = max(1, min(10, args.times))
+            interval = max(0.05, min(2.0, args.interval))
+            for i in range(times):
+                remote.send_key_command(args.name)
+                if i + 1 < times:
+                    await asyncio.sleep(interval)
+        elif args.cmd == "mute":
+            await asyncio.sleep(0.6)   # allow boxes that report volume_info to populate it
+            vol = remote.volume_info or {}
+            want = args.state == "mute"
+            if "muted" in vol and vol.get("max"):
+                if bool(vol["muted"]) == want:
+                    print(f"already {'muted' if want else 'unmuted'}")
+                    return 0
+                remote.send_key_command("VOLUME_MUTE")
+                await asyncio.sleep(0.5)
+                print("muted" if want else "unmuted")
+                return 0
+            remote.send_key_command("VOLUME_MUTE")
+            await asyncio.sleep(0.5)
+            print("sent VOLUME_MUTE toggle (the TV does not report mute state)")
+            return 0
         elif args.cmd == "link":
             if not remote.is_on:
                 remote.send_key_command("POWER")
@@ -120,7 +144,12 @@ def parser() -> argparse.ArgumentParser:
         sub.add_parser(name).add_argument("--host", required=True)
     k = sub.add_parser("key")
     k.add_argument("--host", required=True)
+    k.add_argument("--times", type=int, default=1)
+    k.add_argument("--interval", type=float, default=0.15)
     k.add_argument("name")
+    m = sub.add_parser("mute")
+    m.add_argument("--host", required=True)
+    m.add_argument("--state", choices=("mute", "unmute"), required=True)
     ln = sub.add_parser("link")
     ln.add_argument("--host", required=True)
     ln.add_argument("--press", default="")

@@ -91,6 +91,7 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     b = cfg.get("broker", {})
     untrusted = [_expand(p).resolve() for p in b.get("untrusted_paths", ["~/.nanobot/workspace"])]
     _safe(path, untrusted, "config")
+    settings.untrusted_paths = list(untrusted)
     name = b.get("data_name", "nanobot-host-broker")
     settings.owner = b.get("owner", "the user")
     settings.agent = b.get("agent", "nanobot")

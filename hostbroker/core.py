@@ -41,6 +41,7 @@ class Settings:
     pairing_file: Path = field(default_factory=lambda: Path.home() / ".nanobot" / "pairing.json")
     telegram_api: str = "https://api.telegram.org"
     telegram_buttons: bool = False   # approval buttons: needs nanobot's telegram.inlineKeyboards
+    untrusted_paths: list[Path] = field(default_factory=list)
 
 
 settings = Settings()

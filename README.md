@@ -71,7 +71,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
-| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` | `catt`; for `tv_open`, an Android TV box paired once (see [TV](#tv)) |
+| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 
 When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
@@ -108,16 +108,22 @@ HELPERS=$(~/.nanobot/venv/bin/python -c 'import hostbroker.helpers as h, os; pri
 ~/.local/share/hostbroker-atv/bin/python -I "$HELPERS/atv_remote.py" --cert-dir ~/.config/nanobot-host-broker/atv pair --host 192.168.1.21
 ```
 
-`--cert-dir` is `<config_dir>/atv` (option `cert_dir`). On a box with `remote = true`, `tv_control`'s play, pause, stop, forward, rewind and home are the remote's keys, so they also work in apps that `tv_open` started.
+`--cert-dir` is `<config_dir>/atv` (option `cert_dir`). On a box with `remote = true`, `tv_control`'s `play`, `pause`, `stop`, `forward`, `rewind`, `volume_up`, `volume_down`, `mute`, `unmute` and `home` use the Android TV remote (so they also work in apps that `tv_open` started), and `status` combines Android TV power/state with Cast status.
+
+For local audio/video playback on a UPnP/DLNA renderer (such as a local Rygel Playbin renderer via `dleyna-renderer` over the user session D-Bus), add a device with `dlna = "<renderer query>"` and `local_files = true`, plus at least one media directory source (`media_dirs`, `media_from_rygel = true` to read `[MediaExport]` from `rygel.conf`, and/or `media_mount_parents` such as `["/run/media/{user}", "/media/{user}"]` to pick up currently mounted external drives dynamically). This enables `tv_media` (read-only search) and `tv_cast_file` (confined to audio/video extensions, regular owner-owned files, no symlinks, outside `untrusted_paths`), controlled via `hostbroker/helpers/dlna_remote.py` (`dlna_python`, default `/usr/bin/python3`).
 
 ```toml
 [plugins.tv]
 default = "living"
 # atv_python = "~/.local/share/hostbroker-atv/bin/python"
+# media_from_rygel = true
+# media_dirs = ["~/Downloads"]
+# media_mount_parents = ["/run/media/{user}", "/media/{user}"]
 
 [plugins.tv.devices]
 living = { name = "Living Room TV", host = "192.168.1.20" }    # name: as `catt scan` shows it
 box = { name = "TV box", host = "192.168.1.21", remote = true }
+# laptop = { name = "Laptop", dlna = "Laptop", local_files = true }
 
 [plugins.tv.apps.disneyplus]
 label = "Disney+"
@@ -131,7 +137,7 @@ example = "https://www.disneyplus.com/en-gb/browse/entity-a3ae7371-39a5-4c0b-a1f
 autoplay = { key = "DPAD_CENTER", delay = 12, times = 2 }
 ```
 
-The box can't report what is on screen, so the tools say a title "should be starting". `tv_control` without a device acts on the TV last used.
+The box can't report what is on screen, so the tools say a title "should be starting". `tv_control` without a device acts on the device last used.
 
 ## Taking the network away from the sandbox
 
