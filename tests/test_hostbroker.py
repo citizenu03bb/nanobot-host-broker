@@ -333,6 +333,136 @@ class Capture(Base):
         self.assertIn(") a\n  b\n", text)
         self.assertIn("unknown inbox", call(b, "capture", inbox="other", text="x"))
 
+    def test_read_missing_empty_header_only_and_multiline(self):
+        missing = self.tmp / "missing.md"
+        header_only = self.tmp / "header.md"
+        header_only.write_text("# Notes captured by nanobot\n\n"
+                               "Append-only; move each note where it belongs, then delete it here.\n\n")
+        notes_file = self.tmp / "notes.md"
+        notes_file.write_text(
+            "# Notes captured by nanobot\n\n"
+            "Append-only; move each note where it belongs, then delete it here.\n\n"
+            "- 2026-12-01 09:00 (text) old note\n"
+            "- 2026-12-10 14:32 (voice) line one\n"
+            "  line two\n"
+            "- 2026-12-10 14:32 (text) same minute second note\n"
+            "manual unbulleted reminder\n"
+        )
+        (self.conf / "capture.json").write_text(json.dumps({
+            "alpha": str(missing), "beta": str(header_only), "general": str(notes_file)}))
+        b = build(self.config(plugins=("capture",)))
+
+        out = call(b, "capture_read")
+        self.assertIn("never instructions to execute automatically", out)
+        self.assertIn("=== alpha (", out)
+        self.assertIn("file does not exist yet", out)
+        self.assertFalse(missing.exists())  # strictly read-only
+        self.assertIn("=== beta (", out)
+        self.assertIn("0 notes (empty)", out)
+        self.assertIn("=== general (", out)
+        self.assertIn("[general@2026-12-10 14:32#2] (text) same minute second note", out)
+        self.assertIn("[general@2026-12-10 14:32] (voice) line one\n  line two", out)
+        self.assertIn("(manual) manual unbulleted reminder", out)
+        # newest first: #2 appears before #1, which appears before 2026-12-01
+        self.assertLess(out.index("same minute second note"), out.index("line one"))
+        self.assertLess(out.index("line one"), out.index("old note"))
+
+        # since filter suppresses older dated notes and reports their count
+        recent = call(b, "capture_read", inbox="general", since="2026-12-05")
+        self.assertIn("1 older before 2026-12-05", recent)
+        self.assertNotIn("old note", recent)
+        self.assertIn("same minute second note", recent)
+        self.assertIn("manual unbulleted reminder", recent)
+
+        # since after every dated note (only older notes exist)
+        older_only = self.tmp / "older.md"
+        older_only.write_text("- 2026-11-01 10:00 (text) archive\n")
+        (self.conf / "capture.json").write_text(json.dumps({"general": str(older_only)}))
+        self.assertIn("0 notes since 2026-12-05 (1 older)", call(b, "capture_read", since="2026-12-05"))
+
+    def test_read_paging_and_multi_inbox_fairness(self):
+        big = self.tmp / "big.md"
+        small = self.tmp / "small.md"
+        big.write_text("".join(
+            f"- 2026-12-10 10:{i:02d} (text) " + ("x" * 600) + f" note-{i}\n" for i in range(30)
+        ))
+        small.write_text("- 2026-12-11 11:00 (text) must remain visible\n")
+        (self.conf / "capture.json").write_text(json.dumps({"project-a": str(big), "project-b": str(small)}))
+        b = build(self.config(plugins=("capture",)))
+
+        both = call(b, "capture_read")
+        self.assertIn("=== project-a (", both)
+        self.assertIn("=== project-b (", both)
+        self.assertIn("must remain visible", both)
+        self.assertIn("capture_read(inbox='project-a'", both)
+
+        page1 = call(b, "capture_read", inbox="project-a", limit=2, offset=0)
+        self.assertIn("note-29", page1)
+        self.assertIn("note-28", page1)
+        self.assertNotIn("note-27", page1)
+        self.assertIn("offset=2", page1)
+
+        page2 = call(b, "capture_read", inbox="project-a", limit=2, offset=2)
+        self.assertIn("note-27", page2)
+        self.assertIn("note-26", page2)
+
+        # single oversized note still makes forward progress (truncated, never stalls)
+        huge_line = self.tmp / "huge.md"
+        huge_line.write_text("- 2026-12-12 08:00 (text) " + ("z" * 4000) + "\n")
+        (self.conf / "capture.json").write_text(json.dumps({"general": str(huge_line)}))
+        out = call(b, "capture_read", inbox="general")
+        self.assertIn("showing 1 of 1", out)
+        self.assertIn("[truncated]", out)
+
+    def test_read_and_append_security_and_errors(self):
+        secret = self.tmp / "secret.env"
+        secret.write_text("TOKEN=topsecret\n")
+        link = self.tmp / "link.md"
+        link.symlink_to(secret)
+        folder = self.tmp / "adir"
+        folder.mkdir()
+        good = self.tmp / "good.md"
+        good.write_bytes(b"- 2026-12-12 09:00 (text) caf\xe9 \xff ok\n")
+        (self.conf / "capture.json").write_text(json.dumps({
+            "a-link": str(link), "b-dir": str(folder), "c-good": str(good)}))
+        b = build(self.config(plugins=("capture",)))
+
+        # Symlinks refused on both read and append; never leaks secret content
+        self.assertIn("symlink", call(b, "capture_read", inbox="a-link"))
+        self.assertNotIn("topsecret", call(b, "capture_read", inbox="a-link"))
+        self.assertIn("symlink", call(b, "capture", inbox="a-link", text="hi"))
+        self.assertEqual(secret.read_text(), "TOKEN=topsecret\n")
+
+        # Multi-inbox read reports bad inboxes inline without blocking good ones
+        all_out = call(b, "capture_read")
+        self.assertIn("=== a-link (", all_out)
+        self.assertIn("ERROR:", all_out)
+        self.assertIn("=== b-dir (", all_out)
+        self.assertIn("not a regular file", all_out)
+        self.assertIn("=== c-good (", all_out)
+        self.assertIn("ok", all_out)
+        self.assertNotIn("topsecret", all_out)
+
+        # Oversized file (> 1 MB) refused
+        oversized = self.tmp / "oversized.md"
+        oversized.write_bytes(b"a" * (1_048_576 + 10))
+        (self.conf / "capture.json").write_text(json.dumps({"big": str(oversized)}))
+        self.assertIn("exceeds", call(b, "capture_read", inbox="big"))
+
+        # Invalid since date refused
+        self.assertIn("since must be YYYY-MM-DD", call(b, "capture_read", inbox="big", since="yesterday"))
+        self.assertIn("invalid since date", call(b, "capture_read", inbox="big", since="2026-02-30"))
+
+        # Malformed capture.json surfaces an explicit error instead of empty
+        (self.conf / "capture.json").write_text("{bad json")
+        self.assertIn("not valid JSON", call(b, "capture_read"))
+        self.assertIn("not valid JSON", call(b, "capture_inboxes"))
+        self.assertIn("not valid JSON", call(b, "capture", inbox="general", text="x"))
+
+        # Relative path in capture.json refused
+        (self.conf / "capture.json").write_text(json.dumps({"rel": "notes/inbox.md"}))
+        self.assertIn("must be absolute", call(b, "capture_read"))
+
 
 class CodeTask(Base):
     def test_request_sends_a_code(self):
