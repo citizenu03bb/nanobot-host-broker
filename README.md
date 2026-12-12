@@ -66,6 +66,7 @@ Each plugin reads its options from `[plugins.<name>]`.
 |---|---|---|
 | `root` | `root_request` | agent-sudo with its phone approval service; option `agent_sudo` |
 | `codetask` | `code_task_repos/request/run/status/list/diff/followup/push/discard/apply` | Codex CLI, Git, optional bubblewrap verification. See [Code tasks](#code-tasks) |
+| `git_release` | `git_release_status` | Git, `<config_dir>/code-repos.json`; read-only offline check of unpushed commits, commits since last tag, and dirty worktrees |
 | `gmail` | `gmail_search`, `gmail_read` | a Google token with `gmail.readonly` only |
 | `gmail_drafts` | `gmail_draft_create` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called |
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
