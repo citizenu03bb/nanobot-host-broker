@@ -53,12 +53,17 @@ One TOML file. `[broker]`:
 | `language` | language of messages sent to you: `en` or `fr` |
 | `data_name` | folder name under `~/.config` and `~/.local/state` (default `nanobot-host-broker`); `config_dir` and `state_dir` set full paths |
 | `untrusted_paths` | folders the agent can write (default `["~/.nanobot/workspace"]`) |
+| `audit` | `true` to write the audit log (default `false`), see below; `audit_dir` (default `<state_dir>/audit`) and `audit_preview` (characters of each result kept, default `0`) |
 | `plugins` | built-in plugins to load, in order |
 | `plugin_paths`, `local_plugins` | folders of your own plugins (relative to the config file) and the `<name>.py` files to load from them |
 
 `[telegram]`: `env_file` (a `KEY=VALUE` file read without a shell), `token_var` (default `TELEGRAM_BOT_TOKEN`), `chat_id` (default: the first approved Telegram chat in nanobot's `pairing.json`). `buttons` (default `false`): add Approve / Refuse buttons to approval messages; it needs `"inlineKeyboards": true` under `channels.telegram` in nanobot's config, which makes nanobot deliver a tap as your message. Codes come from the same bot you talk to nanobot with.
 
 Each plugin reads its options from `[plugins.<name>]`.
+
+### Audit log
+
+With `audit = true` the broker appends one JSON line per tool call and per approval event to `<state_dir>/audit/audit-YYYY-MM.jsonl` (folder `0700`, files `0600`, never deleted by the broker). A call record has the tool, its arguments, `ok` or the error, the duration, and the length and SHA-256 of the result; approval events (`approval_requested`, `approval_granted`, `approval_wrong_code`, `approval_cancelled`, `approval_refused`) carry the kind and request id, never the code. Arguments named like a secret (`code`, `token`, `password`, `stdin`, ...) are stored as `[redacted]`, and any string over 400 characters (a mail body, file contents) as its length and hash. Results are not stored unless `audit_preview` asks for a short head. The record is the broker's own account of what the agent asked for, independent of the agent's transcript; it joins to that transcript by tool name, `args_sha256` and time. A write failure never fails a tool.
 
 ## Built-in plugins
 

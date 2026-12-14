@@ -4,6 +4,9 @@
   plugins        built-in plugins (hostbroker/plugins/<name>.py), in order
   local_plugins  your own plugins: <name>.py in one of plugin_paths
   plugin_paths   folders of local plugins, relative to the config file
+  audit          true: log every tool call and approval event (audit.py);
+                 audit_dir (default <state_dir>/audit), audit_preview (result
+                 characters kept, default 0)
   untrusted_paths  folders the agent can write (its workspace): no config,
                  plugin or plugin folder may be inside one
 
@@ -103,6 +106,11 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     settings.config_dir = (_expand(b["config_dir"]) if "config_dir" in b
                            else xdg_dir("XDG_CONFIG_HOME", ".config") / name)
     settings.max_output = int(b.get("max_output", 20_000))
+    settings.audit = b.get("audit", False)
+    if not isinstance(settings.audit, bool):
+        raise ConfigError(f"{path}: broker.audit must be true or false")
+    settings.audit_dir = _expand(b["audit_dir"]) if "audit_dir" in b else None
+    settings.audit_preview = int(b.get("audit_preview", 0))
     tg = cfg.get("telegram", {})
     settings.env_file = _expand(tg["env_file"]) if tg.get("env_file") else None
     settings.telegram_token_var = tg.get("token_var", "TELEGRAM_BOT_TOKEN")

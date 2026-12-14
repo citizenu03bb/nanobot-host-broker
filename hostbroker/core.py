@@ -42,6 +42,9 @@ class Settings:
     telegram_api: str = "https://api.telegram.org"
     telegram_buttons: bool = False   # approval buttons: needs nanobot's telegram.inlineKeyboards
     untrusted_paths: list[Path] = field(default_factory=list)
+    audit: bool = False              # append-only log of tool calls and approvals (audit.py)
+    audit_dir: Path | None = None    # default: <state_dir>/audit
+    audit_preview: int = 0           # characters of each result kept in the log (0: hash only)
 
 
 settings = Settings()
@@ -211,7 +214,9 @@ class Broker:
 
     def tool(self, name: str | None = None):
         def register(fn):
-            self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(fn)
+            from hostbroker import audit
+            wrapped = audit.wrap(name or fn.__name__, fn)
+            self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(wrapped)
             return fn
         return register
 
