@@ -22,7 +22,7 @@ import secrets
 import time
 from pathlib import Path
 
-from hostbroker import core
+from hostbroker import audit, core
 from hostbroker.core import fill, settings, t
 
 TTL_S = 2 * 3600
@@ -75,6 +75,7 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
                  "salt": salt, "hash": _hash(salt, code), "created": time.time(),
                  "expires": time.time() + TTL_S, "attempts": 0}
     core.write_json(_file(), data)
+    audit.event("approval_requested", kind=kind, request_id=rid, summary=summary[:120])
     reply = f"{kind} {rid} {code}"
     try:
         if settings.telegram_buttons:
@@ -97,6 +98,7 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
     except Exception as exc:  # noqa: BLE001 - report any delivery failure to the agent
         data.pop(rid, None)
         core.write_json(_file(), data)
+        audit.event("approval_cancelled", kind=kind, request_id=rid, reason="delivery failed")
         raise ApprovalError(fill("could not send the approval code to {owner}") + f": {exc}") from exc
     return rid
 
@@ -133,12 +135,15 @@ def check(kind: str, request_id: str, code: str) -> dict:
     if req["attempts"] > MAX_ATTEMPTS:
         data.pop(request_id, None)
         core.write_json(_file(), data)
+        audit.event("approval_cancelled", kind=kind, request_id=request_id, reason="too many wrong codes")
         raise ApprovalError("too many wrong codes: this request is cancelled")
     if not hmac.compare_digest(req["hash"], _hash(req["salt"], (code or "").strip())):
         core.write_json(_file(), data)
+        audit.event("approval_wrong_code", kind=kind, request_id=request_id, attempts=req["attempts"])
         raise ApprovalError(fill("wrong code: ask {owner} for the code sent on Telegram"))
     data.pop(request_id, None)
     core.write_json(_file(), data)
+    audit.event("approval_granted", kind=kind, request_id=request_id)
     return req["payload"]
 
 
@@ -151,6 +156,7 @@ def cancel(request_id: str) -> str:
     if not req:
         return f"no pending request {request_id} (already used, cancelled or expired)"
     core.write_json(_file(), data)
+    audit.event("approval_refused", kind=req["kind"], request_id=request_id)
     return f"cancelled {req['kind']} request_id={request_id}: {req['summary'][:100]}"
 
 
