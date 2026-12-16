@@ -54,6 +54,7 @@ One TOML file. `[broker]`:
 | `data_name` | folder name under `~/.config` and `~/.local/state` (default `nanobot-host-broker`); `config_dir` and `state_dir` set full paths |
 | `untrusted_paths` | folders the agent can write (default `["~/.nanobot/workspace"]`) |
 | `audit` | `true` to write the audit log (default `false`), see below; `audit_dir` (default `<state_dir>/audit`) and `audit_preview` (characters of each result kept, default `0`) |
+| `taint_window_s` | rolling taint window in seconds after an untrusted read (default `0`, disabled); see below |
 | `plugins` | built-in plugins to load, in order |
 | `plugin_paths`, `local_plugins` | folders of your own plugins (relative to the config file) and the `<name>.py` files to load from them |
 
@@ -63,7 +64,11 @@ Each plugin reads its options from `[plugins.<name>]`.
 
 ### Audit log
 
-With `audit = true` the broker appends one JSON line per tool call and per approval event to `<state_dir>/audit/audit-YYYY-MM.jsonl` (folder `0700`, files `0600`, never deleted by the broker). A call record has the tool, its arguments, `ok` or the error, the duration, and the length and SHA-256 of the result; approval events (`approval_requested`, `approval_granted`, `approval_wrong_code`, `approval_cancelled`, `approval_refused`) carry the kind and request id, never the code. Arguments named like a secret (`code`, `token`, `password`, `stdin`, ...) are stored as `[redacted]`, and any string over 400 characters (a mail body, file contents) as its length and hash. Results are not stored unless `audit_preview` asks for a short head. The record is the broker's own account of what the agent asked for, independent of the agent's transcript; it joins to that transcript by tool name, `args_sha256` and time. A write failure never fails a tool.
+With `audit = true` the broker appends one JSON line per tool call and per approval event to `<state_dir>/audit/audit-YYYY-MM.jsonl` (folder `0700`, files `0600`, never deleted by the broker). A call record has the tool, its `trust` (`trusted`/`untrusted`) and `effect` (`read`/`write_local`/`outward`/`admin`) metadata, its arguments, `ok` or the error, the duration, and the length and SHA-256 of the result; when a recent untrusted read is active (`taint_window_s > 0`), `tool_call` and `approval_requested` records also include `tainted_by`. Approval events (`approval_requested`, `approval_granted`, `approval_wrong_code`, `approval_cancelled`, `approval_refused`) carry the kind and request id, never the code. Arguments named like a secret (`code`, `token`, `password`, `stdin`, ...) are stored as `[redacted]`, and any string over 400 characters (a mail body, file contents) as its length and hash. Results are not stored unless `audit_preview` asks for a short head. The record is the broker's own account of what the agent asked for, independent of the agent's transcript; it joins to that transcript by tool name, `args_sha256` and time. A write failure never fails a tool.
+
+### Taint tracking
+
+With `taint_window_s > 0`, every successful call to a tool declared with `trust="untrusted"` (such as `gmail_search`, `gmail_read`, `github_read`, `web_search_deepseek`, `capture_read`) records its timestamp in `<state_dir>/taint.json` (`0600`, independent of `audit`). While any entry is within the rolling window, Telegram approval messages created by `approvals.request()` include a warning line naming the recent external source(s), and `gmail_draft_create` steps up to a one-time Telegram confirmation (`draft` → `gmail_draft_confirm`, controlled by `[plugins.gmail_drafts] require_approval_when_tainted`, default `true`).
 
 ## Built-in plugins
 
@@ -73,7 +78,7 @@ With `audit = true` the broker appends one JSON line per tool call and per appro
 | `codetask` | `code_task_repos/request/run/status/list/diff/followup/push/discard/apply` | Codex CLI, Git, optional bubblewrap verification. See [Code tasks](#code-tasks) |
 | `git_release` | `git_release_status` | Git, `<config_dir>/code-repos.json`; read-only offline check of unpushed commits, commits since last tag, and dirty worktrees |
 | `gmail` | `gmail_search`, `gmail_read` | a Google token with `gmail.readonly` only |
-| `gmail_drafts` | `gmail_draft_create` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called |
+| `gmail_drafts` | `gmail_draft_create`, `gmail_draft_confirm` | a second Google token (`gmail.compose` + `calendar.events`); only the drafts endpoint is ever called. Direct when untainted; steps up to Telegram approval (`draft`) when tainted (`require_approval_when_tainted`, default `true`) |
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
