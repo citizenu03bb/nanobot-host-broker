@@ -498,7 +498,9 @@ def register(broker, options: dict) -> None:
         except (FileSendError, approvals.ApprovalError, RuntimeError, OSError) as exc:
             return f"File send error: {exc}"
 
-    @broker.tool()
+    # File names under ~/Downloads come from outside (any download), so listing
+    # them is an untrusted read.
+    @broker.tool(trust="untrusted")
     def file_list(folder: str = "", query: str = "", limit: int = 30) -> str:
         """List files in {owner}'s allowed transfer folders (metadata only: path, size, date; newest first).
 

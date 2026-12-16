@@ -251,7 +251,7 @@ class TurnTaintTests(PolicyBase):
         self.assertEqual(len(stored), 1)
         self.assertEqual(stored[0]["turn_id"], "turn-1")
 
-    def test_new_turn_ignores_and_purges_previous_turn_taint(self):
+    def test_new_turn_ignores_previous_turn_taint_when_window_is_zero(self):
         now = time.time()
         tf = self.write_turn({
             "turn_id": "turn-1",
@@ -275,8 +275,8 @@ class TurnTaintTests(PolicyBase):
             "tainted_by": [],
         })
         self.assertEqual(taint.active(), [])
-        # Stale entry from turn-1 was purged
-        self.assertEqual(core.read_json(settings.state_dir / "taint.json", []), [])
+        # The entry is kept (until max(window, turn_ttl_s)) but no longer counts
+        self.assertEqual(len(core.read_json(settings.state_dir / "taint.json", [])), 1)
 
     def test_inactive_or_expired_turn_returns_empty_taint(self):
         now = time.time()
@@ -309,6 +309,157 @@ class TurnTaintTests(PolicyBase):
         settings.taint_window_s = 300
         taint.mark("gmail_read")
         self.assertEqual([e["tool"] for e in taint.active()], ["gmail_read"])
+
+
+def turns_v2(*turns: dict, sessions: dict | None = None) -> dict:
+    return {"v": 2, "turns": {t["turn_id"]: t for t in turns}, "sessions": sessions or {}}
+
+
+def turn(turn_id: str, session: str, *, trigger: str = "user", age: float = 1.0,
+         active: bool = True, tainted_by: list[str] | None = None) -> dict:
+    return {"turn_id": turn_id, "session": session, "trigger": trigger,
+            "started_at": time.time() - age, "active": active, "tainted_by": tainted_by or []}
+
+
+class ConcurrentTurnTests(PolicyBase):
+    """turn.json v2: several turns at once, each call names its own (MCP _meta)."""
+
+    def as_turn(self, turn_id):
+        token = core.CURRENT_TURN.set(turn_id)
+        self.addCleanup(core.CURRENT_TURN.reset, token)
+
+    def test_call_is_judged_by_its_own_turn(self):
+        settings.turn_file = self.write_turn(turns_v2(
+            turn("A", "telegram:1", tainted_by=["web_fetch"]),
+            turn("B", "cron:daily", trigger="cron"),
+        ))
+        self.as_turn("A")
+        self.assertEqual(policy.read_turn()["trigger"], "user")
+        self.assertEqual([e["tool"] for e in taint.active()], ["web_fetch"])
+        core.CURRENT_TURN.set("B")
+        self.assertEqual(policy.current_trigger(), "cron")
+        self.assertEqual(taint.active(), [])
+
+    def test_newer_turn_of_another_session_does_not_launder_taint(self):
+        settings.taint_window_s = 3600
+        tf = self.write_turn(turns_v2(turn("A", "telegram:1")))
+        settings.turn_file = tf
+        self.as_turn("A")
+        taint.mark("gmail_read")
+        # A clean turn starts in another session while A is still running
+        self.write_turn(turns_v2(turn("A", "telegram:1"), turn("B", "websocket:9", age=0)))
+        self.assertEqual([e["tool"] for e in taint.active()], ["gmail_read"])
+        core.CURRENT_TURN.set("B")
+        self.assertEqual(taint.active(), [])
+
+    def test_no_turn_id_with_several_active_turns_is_unknown(self):
+        settings.turn_file = self.write_turn(turns_v2(turn("A", "s1"), turn("B", "s2")))
+        turn_rec, reason = policy._read_turn_status()
+        self.assertIsNone(turn_rec)
+        self.assertIn("2 turns are active", reason)
+        # A single active turn is still matched without an id (older gateway patch)
+        settings.turn_file = self.write_turn(turns_v2(turn("A", "s1"), turn("B", "s2", active=False)))
+        self.assertEqual(policy.read_turn()["turn_id"], "A")
+
+    def test_unknown_turn_id_is_unknown(self):
+        settings.turn_file = self.write_turn(turns_v2(turn("A", "s1")))
+        self.as_turn("Z")
+        self.assertIsNone(policy.read_turn())
+        self.assertEqual(policy.current_trigger(), "unknown")
+
+    def test_session_stays_tainted_across_turns_within_window(self):
+        settings.taint_window_s = 3600
+        settings.turn_file = self.write_turn(turns_v2(turn("A", "telegram:1")))
+        self.as_turn("A")
+        taint.mark("gmail_read")
+        # A ends; the owner's next message ("ok, draft it") is a new turn of the same session
+        settings.turn_file = self.write_turn(turns_v2(
+            turn("A", "telegram:1", active=False), turn("C", "telegram:1", age=0)))
+        core.CURRENT_TURN.set("C")
+        self.assertEqual([e["tool"] for e in taint.active()], ["gmail_read"])
+
+    def test_gateway_session_taint_and_new_clears_it(self):
+        settings.taint_window_s = 3600
+        now = time.time()
+        sessions = {"telegram:1": {"tainted_by": {"web_search": now - 60}, "cleared_at": 0}}
+        settings.turn_file = self.write_turn(turns_v2(turn("C", "telegram:1"), sessions=sessions))
+        self.as_turn("C")
+        self.assertEqual([e["tool"] for e in taint.active()], ["web_search"])
+        # Outside the window it no longer counts
+        settings.taint_window_s = 30
+        self.assertEqual(taint.active(), [])
+        # /new after the read clears it, also for broker-marked reads
+        settings.taint_window_s = 3600
+        taint.mark("gmail_read")
+        sessions["telegram:1"]["cleared_at"] = time.time() + 1
+        settings.turn_file = self.write_turn(turns_v2(turn("D", "telegram:1", age=0), sessions=sessions))
+        core.CURRENT_TURN.set("D")
+        self.assertEqual(taint.active(), [])
+
+    def test_late_read_after_turn_end_taints_the_session(self):
+        settings.taint_window_s = 3600
+        settings.turn_file = self.write_turn(turns_v2(turn("A", "telegram:1", active=False)))
+        self.as_turn("A")  # e.g. a subagent spawned by A, still reading after A ended
+        taint.mark("gmail_read")
+        settings.turn_file = self.write_turn(turns_v2(
+            turn("A", "telegram:1", active=False), turn("E", "telegram:1", age=0)))
+        core.CURRENT_TURN.set("E")
+        self.assertEqual([e["tool"] for e in taint.active()], ["gmail_read"])
+
+    def test_turn_id_comes_from_mcp_request_meta(self):
+        settings.policy_file = self.write_policy("""
+            [tools.send_it]
+            when_clean = "allow"
+            when_tainted = "deny"
+            when_cron = "deny"
+            when_unknown = "deny"
+            """)
+        settings.turn_file = self.write_turn(turns_v2(
+            turn("A", "s1", tainted_by=["web_fetch"]), turn("B", "s2")))
+        broker = Broker("t")
+        broker.tool(name="send_it", effect="outward")(lambda: "sent")
+
+        from mcp.types import RequestParams
+        def call_as(turn_id):
+            meta = RequestParams.Meta(**({core.TURN_META_KEY: turn_id} if turn_id else {}))
+            ctx = mock.Mock()
+            ctx.request_context.meta = meta
+            with mock.patch.object(broker.mcp, "get_context", return_value=ctx):
+                return call(broker, "send_it")
+
+        self.assertEqual(call_as("B"), "sent")
+        self.assertIn("when_tainted", call_as("A"))
+        self.assertIn("when_unknown", call_as(None))
+        rec = [r for r in self.audit_records() if r.get("event") == "tool_call"]
+        self.assertEqual([r.get("turn_id") for r in rec], ["B", "A", None])
+
+
+class ConfirmHandlerTests(PolicyBase):
+    def test_confirm_needs_a_self_confirm_tool(self):
+        pf = self.write_policy("""
+            [defaults.outward]
+            when_tainted = "confirm"
+            [tools.safe_read]
+            when_clean = "allow"
+            """)
+        meta = {
+            "drafty": {"trust": "trusted", "effect": "outward", "self_confirm": True},
+            "sendy": {"trust": "trusted", "effect": "outward", "self_confirm": False},
+            "safe_read": {"trust": "trusted", "effect": "read", "self_confirm": False},
+        }
+        self.assertEqual(policy.check_confirm_handlers(meta, pf), ["sendy"])
+
+    def test_build_refuses_such_a_policy(self):
+        self.write_policy("""
+            [tools.capture_inboxes]
+            when_tainted = "confirm"
+            """)
+        cfg = self.write_cfg(f"""
+            policy_file = "{self.tmp / 'policy.toml'}"
+            plugins = ["capture"]
+            """)
+        with self.assertRaisesRegex(ConfigError, "capture_inboxes"):
+            build(cfg)
 
 
 class PolicyEvaluateTests(PolicyBase):
@@ -482,6 +633,9 @@ class BrokerPolicyIntegrationTests(PolicyBase):
             when_tainted = "confirm"
             when_cron = "deny"
             when_unknown = "deny"
+
+            [tools.gmail_draft_confirm]
+            when_tainted = "allow"
             """)
         tf = self.write_turn({
             "turn_id": "t-web",
@@ -532,7 +686,8 @@ class BrokerPolicyIntegrationTests(PolicyBase):
         out = call(b, "custom_outward")
         self.assertEqual(ran, [])
         self.assertIn("Refused by broker policy (custom_outward)", out)
-        self.assertIn("confirmation required", out)
+        self.assertIn("needs Alex's confirmation", out)
+        self.assertIn("no approval step", out)
         events = [r for r in self.audit_records() if r.get("event") == "policy_denied"]
         self.assertEqual(len(events), 1)
         self.assertIn("confirmation required", events[0]["reason"])

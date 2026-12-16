@@ -196,6 +196,12 @@ def build(path: Path) -> Broker:
         if not name.isidentifier():
             raise ConfigError(f"bad plugin name {name!r}")
         _import_local(name, folders).register(broker, options.get(name, {}))
+    if settings.policy_file is not None:
+        from hostbroker import policy
+        bad = policy.check_confirm_handlers(broker.tool_meta)
+        if bad:
+            raise ConfigError(f"{settings.policy_file}: \"confirm\" for tools without an approval step "
+                              f"(would refuse instead): {', '.join(bad)}; use \"deny\" or \"allow\"")
     broker.finish()
     return broker
 

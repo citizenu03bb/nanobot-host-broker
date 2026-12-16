@@ -307,8 +307,10 @@ class PluginAnnotationAndGmailDraftTests(TaintBase):
             self.assertEqual(meta[tool], {"trust": "untrusted", "effect": "read"}, tool)
         for tool in ("capture", "tv_cast", "tv_control", "tv_open", "code_task_run", "code_task_discard", "code_task_apply"):
             self.assertEqual(meta[tool], {"trust": "trusted", "effect": "write_local"}, tool)
-        for tool in ("gmail_draft_create", "gmail_draft_confirm", "calendar_event_create", "code_task_push"):
+        for tool in ("gmail_draft_confirm", "calendar_event_create", "code_task_push"):
             self.assertEqual(meta[tool], {"trust": "trusted", "effect": "outward"}, tool)
+        self.assertEqual(meta["gmail_draft_create"],
+                         {"trust": "trusted", "effect": "outward", "self_confirm": True})
         self.assertEqual(meta["root_request"], {"trust": "trusted", "effect": "admin"})
         self.assertIn(("draft", "gmail_draft_confirm"), b.kinds)
 

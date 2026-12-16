@@ -58,7 +58,9 @@ def _request_draft_approval(to: str, subject: str, body: str,
 def register(broker, options: dict) -> None:
     require_approval_when_tainted = bool(options.get("require_approval_when_tainted", True))
 
-    @broker.tool(effect="outward", self_confirm=True)
+    # self_confirm only while the step-up is on: otherwise the policy's "confirm"
+    # must refuse instead of letting a tainted draft through unasked.
+    @broker.tool(effect="outward", self_confirm=require_approval_when_tainted)
     def gmail_draft_create(to: str, subject: str, body: str, reply_to_message_id: str = "",
                            cc: str = "") -> str:
         """Create a Gmail DRAFT for {owner} to review and send; nothing is ever sent.

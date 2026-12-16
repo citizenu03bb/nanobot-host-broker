@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hostbroker import taint
-from hostbroker.core import settings
+from hostbroker.core import CURRENT_TURN, settings
 
 LONG_STRING = 400
 MAX_DEPTH = 6
@@ -141,6 +141,9 @@ def _record(tool: str, args: dict, t0: float, out=None, exc: BaseException | Non
            "ok": exc is None, "ms": int((time.monotonic() - t0) * 1000)}
     if tainted_by:
         rec["tainted_by"] = tainted_by
+    turn_id = CURRENT_TURN.get()
+    if turn_id:
+        rec["turn_id"] = turn_id
     if exc is not None:
         rec["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     else:

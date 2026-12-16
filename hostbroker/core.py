@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import functools
+from contextvars import ContextVar
 import inspect
 import json
 import os
@@ -48,7 +49,7 @@ class Settings:
     audit: bool = False              # append-only log of tool calls and approvals (audit.py)
     audit_dir: Path | None = None    # default: <state_dir>/audit
     audit_preview: int = 0           # characters of each result kept in the log (0: hash only)
-    taint_window_s: int = 0          # rolling taint window in seconds (0: disabled)
+    taint_window_s: int = 0          # seconds an untrusted read taints (global, or its session with turn_file)
     policy_file: Path | None = None  # declarative tool policy (policy.toml); None: disabled
     turn_file: Path | None = None    # per-turn context JSON written by the gateway
     turn_ttl_s: int = 600            # max age of an active turn in seconds
@@ -258,7 +259,43 @@ def telegram_send_document(path: Path, *, caption: str = "", filename: str = "",
 
 VALID_TRUST = ("trusted", "untrusted")
 VALID_EFFECT = ("read", "write_local", "outward", "admin")
-SELF_CONFIRM_TOOLS = frozenset({"gmail_draft_create"})
+TURN_META_KEY = "nanobot_turn_id"   # MCP request _meta key set by nanobot's turn-context patch
+
+# The nanobot turn making the current tool call (from MCP request _meta), or None.
+CURRENT_TURN: ContextVar[str | None] = ContextVar("hostbroker_current_turn", default=None)
+
+
+def _request_turn_id(mcp) -> str | None:
+    """Turn id the MCP client sent in this request's _meta, if any."""
+    try:
+        meta = mcp.get_context().request_context.meta
+    except (LookupError, ValueError, AttributeError):
+        return None
+    extra = getattr(meta, "model_extra", None) or {}
+    value = extra.get(TURN_META_KEY)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _wrap_turn(mcp, fn):
+    """Outermost wrapper: expose the calling turn (CURRENT_TURN) to audit, policy and taint."""
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def awrapper(*a, **kw):
+            token = CURRENT_TURN.set(_request_turn_id(mcp))
+            try:
+                return await fn(*a, **kw)
+            finally:
+                CURRENT_TURN.reset(token)
+        return awrapper
+
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        token = CURRENT_TURN.set(_request_turn_id(mcp))
+        try:
+            return fn(*a, **kw)
+        finally:
+            CURRENT_TURN.reset(token)
+    return wrapper
 
 
 def _policy_refusal(tool_name: str, trust: str, effect: str, self_confirm: bool) -> str | None:
@@ -266,8 +303,13 @@ def _policy_refusal(tool_name: str, trust: str, effect: str, self_confirm: bool)
     decision, reason = policy.evaluate(tool_name, trust, effect)
     if decision == "allow":
         return None
+    tainted = reason.startswith("when_tainted")
+    hint = (" Untrusted text is in this conversation; tell {owner} that sending /new starts a clean one."
+            if tainted and settings.turn_file is not None else "")
     if decision == "confirm":
-        if (self_confirm or tool_name in SELF_CONFIRM_TOOLS) and taint.active():
+        # Only a tool with its own approval step (self_confirm) can honour "confirm":
+        # it asks {owner} itself while tainted. For any other tool, confirm = deny.
+        if self_confirm and taint.active():
             return None
         audit.event(
             "policy_denied",
@@ -276,7 +318,8 @@ def _policy_refusal(tool_name: str, trust: str, effect: str, self_confirm: bool)
             trigger=policy.current_trigger(),
             reason=f"confirmation required: {reason}",
         )
-        return f"Refused by broker policy ({tool_name}): confirmation required ({reason})"
+        return fill(f"Refused by broker policy ({tool_name}): needs {{owner}}'s confirmation, "
+                    f"and this tool has no approval step ({reason}).{hint}")
     audit.event(
         "policy_denied",
         tool=tool_name,
@@ -284,7 +327,7 @@ def _policy_refusal(tool_name: str, trust: str, effect: str, self_confirm: bool)
         trigger=policy.current_trigger(),
         reason=reason,
     )
-    return f"Refused by broker policy ({tool_name}): {reason}"
+    return fill(f"Refused by broker policy ({tool_name}): {reason}.{hint}")
 
 
 def _wrap_policy(tool_name: str, fn, *, trust: str, effect: str, self_confirm: bool = False):
@@ -353,9 +396,11 @@ class Broker:
             from hostbroker import audit
             tool_name = name or fn.__name__
             self.tool_meta[tool_name] = {"trust": trust, "effect": effect}
+            if self_confirm:
+                self.tool_meta[tool_name]["self_confirm"] = True
             inner = _wrap_taint(tool_name, fn) if trust == "untrusted" else fn
             gated = _wrap_policy(tool_name, inner, trust=trust, effect=effect, self_confirm=self_confirm)
-            wrapped = audit.wrap(tool_name, gated, trust=trust, effect=effect)
+            wrapped = _wrap_turn(self.mcp, audit.wrap(tool_name, gated, trust=trust, effect=effect))
             self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(wrapped)
             return fn
         return register

@@ -54,7 +54,9 @@ One TOML file. `[broker]`:
 | `data_name` | folder name under `~/.config` and `~/.local/state` (default `nanobot-host-broker`); `config_dir` and `state_dir` set full paths |
 | `untrusted_paths` | folders the agent can write (default `["~/.nanobot/workspace"]`) |
 | `audit` | `true` to write the audit log (default `false`), see below; `audit_dir` (default `<state_dir>/audit`) and `audit_preview` (characters of each result kept, default `0`) |
-| `taint_window_s` | rolling taint window in seconds after an untrusted read (default `0`, disabled); see below |
+| `taint_window_s` | seconds an untrusted read counts: globally, or for its session with `turn_file` (default `0`); see below |
+| `policy_file` | per-tool policy table (`allow`/`confirm`/`deny` for `when_clean`, `when_tainted`, `when_cron`, `when_unknown`); unset = everything allowed; see below |
+| `turn_file`, `turn_ttl_s` | turn context written by the agent's gateway (outside `untrusted_paths`), and the age after which an active turn counts as unknown (default `600`) |
 | `plugins` | built-in plugins to load, in order |
 | `plugin_paths`, `local_plugins` | folders of your own plugins (relative to the config file) and the `<name>.py` files to load from them |
 
@@ -69,6 +71,10 @@ With `audit = true` the broker appends one JSON line per tool call and per appro
 ### Taint tracking
 
 With `taint_window_s > 0`, every successful call to a tool declared with `trust="untrusted"` (such as `gmail_search`, `gmail_read`, `github_read`, `web_search_deepseek`, `capture_read`) records its timestamp in `<state_dir>/taint.json` (`0600`, independent of `audit`). While any entry is within the rolling window, Telegram approval messages created by `approvals.request()` include a warning line naming the recent external source(s), and `gmail_draft_create` steps up to a one-time Telegram confirmation (`draft` → `gmail_draft_confirm`, controlled by `[plugins.gmail_drafts] require_approval_when_tainted`, default `true`).
+
+### Policy and turn context
+
+With `policy_file`, every tool call is checked before it runs against `[tools.<name>]`, then `[defaults.<effect>]`, then `[defaults]`, then built-in defaults per effect. The condition comes from `turn_file`, which the agent's gateway writes (nanobot needs a small local patch): `{"v": 2, "turns": {id: {session, trigger, started_at, active, tainted_by}}, "sessions": {key: {tainted_by: {tool: ts}, cleared_at}}}`. Each MCP call names its turn in the request `_meta` key `nanobot_turn_id`, so concurrent sessions are judged separately; a call naming no turn is matched to the only active turn, and is `when_unknown` when several are active. An untrusted read taints its turn, and its session for `taint_window_s` (the text stays in the session history after the turn), until the gateway records a session reset (`cleared_at`). A missing, ended, stale or ambiguous turn gives `when_unknown` (fail-closed for outward and admin by default). `confirm` is only valid for tools registered with `self_confirm=True` (they ask the owner themselves, like `gmail_draft_create`); the broker refuses to start when the policy can resolve to `confirm` for any other tool.
 
 ## Built-in plugins
 

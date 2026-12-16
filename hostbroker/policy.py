@@ -20,11 +20,15 @@ evaluates (tool, trigger, tainted) before calling the tool:
   when_unknown = "deny"
 
 Decisions: "allow", "confirm", "deny".
-Turn context (settings.turn_file) is a JSON object written outside the agent
-workspace: {turn_id, session, trigger, started_at, active, tainted_by}.
-A turn is valid iff active is True and time.time() - started_at <= turn_ttl_s.
-When turn_file is configured and the turn is missing, inactive, or stale,
-when_unknown is evaluated (fail-closed: default "deny" for outward/admin).
+Turn context (settings.turn_file) is written outside the agent workspace by
+the gateway's turn-context patch: {"v": 2, "turns": {turn_id: {turn_id,
+session, trigger, started_at, active, tainted_by}}, "sessions": {session:
+{tainted_by: {tool: ts}, cleared_at}}}. Each MCP call names its turn in
+request _meta (core.CURRENT_TURN), so concurrent sessions do not see each
+other's turn. A turn is valid iff active is True and time.time() - started_at
+<= turn_ttl_s. When turn_file is configured and the calling turn is missing,
+inactive, stale, or ambiguous, when_unknown is evaluated (fail-closed: default
+"deny" for outward/admin).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 
+from hostbroker import core
 from hostbroker.core import VALID_EFFECT, settings
 
 VALID_DECISIONS = ("allow", "confirm", "deny")
@@ -151,8 +156,12 @@ def load(path: Path) -> dict:
     return parsed
 
 
-def _read_turn_status() -> tuple[dict | None, str]:
-    """Read and validate settings.turn_file. Returns (turn_dict | None, reason)."""
+def _load_turns() -> tuple[dict | None, str]:
+    """Read settings.turn_file. Returns ({"turns": {...}, "sessions": {...}} | None, reason).
+
+    v2 (gateway turn-context patch): {"v": 2, "turns": {id: rec}, "sessions": {key: rec}}.
+    v1 (older patch): a single turn object, read as one turn and no session table.
+    """
     tf = settings.turn_file
     if tf is None:
         return None, ""
@@ -168,29 +177,100 @@ def _read_turn_status() -> tuple[dict | None, str]:
         return None, "turn file invalid JSON"
     if not isinstance(data, dict):
         return None, "turn file invalid format"
-    if data.get("active") is not True:
-        return None, "turn inactive"
-    turn_id = data.get("turn_id")
+    if data.get("v") == 2:
+        turns, sessions = data.get("turns"), data.get("sessions", {})
+        if not isinstance(turns, dict) or not isinstance(sessions, dict):
+            return None, "turn file invalid format"
+        return {"turns": turns, "sessions": sessions}, ""
+    tid = data.get("turn_id")
+    return {"turns": {tid: data} if isinstance(tid, str) else {}, "sessions": {}}, ""
+
+
+def _num(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _normalize(rec, sessions: dict) -> tuple[dict | None, str]:
+    """Validate one turn record (active or not) and attach its session's taint table."""
+    if not isinstance(rec, dict):
+        return None, "turn file invalid format"
+    turn_id = rec.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id.strip():
         return None, "turn_id missing"
-    started_at = data.get("started_at")
-    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)):
+    started_at = _num(rec.get("started_at"))
+    if started_at is None:
         return None, "turn started_at invalid"
-    age = time.time() - float(started_at)
-    if age > settings.turn_ttl_s:
-        return None, f"turn expired ({int(age)}s > {settings.turn_ttl_s}s)"
-    raw_tainted = data.get("tainted_by", [])
+    raw_tainted = rec.get("tainted_by", [])
     tainted_by = [x for x in raw_tainted if isinstance(x, str)] if isinstance(raw_tainted, list) else []
-    trigger = data.get("trigger") if isinstance(data.get("trigger"), str) else ""
-    session = data.get("session") if isinstance(data.get("session"), str) else ""
+    trigger = rec.get("trigger") if isinstance(rec.get("trigger"), str) else ""
+    session = rec.get("session") if isinstance(rec.get("session"), str) else ""
+    srec = sessions.get(session) if session else None
+    session_taint: dict[str, float] = {}
+    cleared_at = 0.0
+    if isinstance(srec, dict):
+        raw_st = srec.get("tainted_by")
+        if isinstance(raw_st, dict):
+            session_taint = {k: float(v) for k, v in raw_st.items()
+                             if isinstance(k, str) and _num(v) is not None}
+        cleared_at = _num(srec.get("cleared_at")) or 0.0
     return {
         "turn_id": turn_id,
         "session": session,
         "trigger": trigger,
-        "started_at": float(started_at),
-        "active": True,
+        "started_at": started_at,
+        "active": rec.get("active") is True,
         "tainted_by": tainted_by,
+        "session_taint": session_taint,
+        "cleared_at": cleared_at,
     }, ""
+
+
+def _read_turn_status() -> tuple[dict | None, str]:
+    """The turn making the current call, if active and fresh. Returns (turn | None, reason).
+
+    The call names its turn through MCP request _meta (core.CURRENT_TURN). A call
+    without one is matched to the only active turn; with several active turns
+    it is unknown (fail-closed), since another session's turn may not be its own.
+    """
+    loaded, err = _load_turns()
+    if loaded is None:
+        return None, err
+    turns, sessions = loaded["turns"], loaded["sessions"]
+    wanted = core.CURRENT_TURN.get()
+    if wanted:
+        if wanted not in turns:
+            return None, f"turn {wanted} not in turn file"
+        turn, err = _normalize(turns[wanted], sessions)
+    else:
+        active = [r for r in turns.values() if isinstance(r, dict) and r.get("active") is True]
+        if not active:
+            return None, "turn inactive" if turns else "no active turn"
+        if len(active) > 1:
+            return None, f"call names no turn and {len(active)} turns are active"
+        turn, err = _normalize(active[0], sessions)
+    if turn is None:
+        return None, err
+    if not turn["active"]:
+        return None, "turn inactive"
+    age = time.time() - turn["started_at"]
+    if age > settings.turn_ttl_s:
+        return None, f"turn expired ({int(age)}s > {settings.turn_ttl_s}s)"
+    return turn, ""
+
+
+def lookup_turn() -> dict | None:
+    """The calling turn's record even if it has ended (to attribute a late read to its session)."""
+    turn, _ = _read_turn_status()
+    if turn is not None:
+        return turn
+    wanted = core.CURRENT_TURN.get()
+    loaded, _ = _load_turns()
+    if not wanted or loaded is None or wanted not in loaded["turns"]:
+        return None
+    turn, _ = _normalize(loaded["turns"][wanted], loaded["sessions"])
+    return turn
 
 
 def read_turn() -> dict | None:
@@ -276,3 +356,23 @@ def check_coverage(registered_tools: Iterable[str], policy_path: Path | None = N
     policy_data = load(path)
     declared = set(policy_data["tools"])
     return sorted(tool for tool in set(registered_tools) if tool not in declared)
+
+
+def check_confirm_handlers(tool_meta: dict[str, dict], policy_path: Path | None = None) -> list[str]:
+    """Tools whose policy can resolve to "confirm" but that have no approval step.
+
+    "confirm" only means something for a tool registered with self_confirm=True
+    (it asks the owner itself); for any other tool it silently acts as "deny".
+    """
+    path = policy_path or settings.policy_file
+    if path is None:
+        return []
+    policy_data = load(path)
+    bad = []
+    for tool, meta in tool_meta.items():
+        if meta.get("self_confirm"):
+            continue
+        effect = meta.get("effect", "read")
+        if any(_resolve(policy_data, tool, effect, cond) == "confirm" for cond in VALID_CONDITIONS):
+            bad.append(tool)
+    return sorted(bad)
