@@ -35,7 +35,15 @@ timezone = "Europe/Berlin"
 [plugins.hello]
 greeting = "Hello"
 
-# Add "tv" and "deepseek_search" to plugins to use these (README: TV).
+# Add "file_send", "tv" and "deepseek_search" to plugins to use these (README).
+# [plugins.file_send]
+# dirs = ["~/Downloads", "~/Documents"]
+# max_telegram_bytes = 50000000      # 50 MB Telegram Bot API limit
+# adb = "adb"                        # optional LAN/Wi-Fi fallback for >50 MB
+# adb_dest = "/sdcard/Download"
+# rclone = "rclone"                  # optional remote fallback for >50 MB (private upload)
+# rclone_remote = "gdrive:Transfers"
+
 # [plugins.tv]
 # default = "living"
 # [plugins.tv.devices]

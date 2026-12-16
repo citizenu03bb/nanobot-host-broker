@@ -82,6 +82,7 @@ With `taint_window_s > 0`, every successful call to a tool declared with `trust=
 | `calendar` | `calendar_list`, `calendar_event_request`, `calendar_event_create` | the second token; option `timezone`. Events get no attendees and `sendUpdates=none` |
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
+| `file_send` | `file_list`, `file_send_request`, `file_send_confirm` | `dirs` allowlist in `[plugins.file_send]`; sends files up to 50 MB directly via Telegram `sendDocument`, with optional `adb` (LAN/Wi-Fi `adb push`) and `rclone` (private remote upload) fallbacks for larger files; every transfer needs a Telegram approval code |
 | `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 

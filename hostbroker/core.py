@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import subprocess
 import urllib.parse
 import urllib.request
@@ -160,16 +161,8 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
-                  monospace: str = "") -> None:
-    """Send a message to the owner through the agent's own Telegram bot.
-
-    buttons: rows of (label, data) inline buttons. nanobot (with
-    channels.telegram.inlineKeyboards on) turns a tap into a message from the
-    owner whose text is data, so a button answers as if the owner typed it.
-    monospace: a substring of text (its last occurrence) shown as code, which
-    Telegram copies with one tap.
-    """
+def _telegram_creds() -> tuple[str, str]:
+    """Return (bot_token, chat_id) from settings/env_file/pairing_file."""
     var = settings.telegram_token_var
     token = os.environ.get(var) or env_file_values().get(var)
     if not token:
@@ -181,6 +174,20 @@ def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
         if not chats:
             raise RuntimeError(f"no approved Telegram chat in {settings.pairing_file.name}")
         chat = str(chats[0])
+    return token, chat
+
+
+def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
+                  monospace: str = "") -> None:
+    """Send a message to the owner through the agent's own Telegram bot.
+
+    buttons: rows of (label, data) inline buttons. nanobot (with
+    channels.telegram.inlineKeyboards on) turns a tap into a message from the
+    owner whose text is data, so a button answers as if the owner typed it.
+    monospace: a substring of text (its last occurrence) shown as code, which
+    Telegram copies with one tap.
+    """
+    token, chat = _telegram_creds()
     fields = {"chat_id": chat, "text": text}
     if monospace and monospace in text:
         at = text.rindex(monospace)
@@ -199,6 +206,52 @@ def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
         body = json.loads(resp.read().decode())
     if not body.get("ok"):
         raise RuntimeError(f"Telegram refused the message: {body.get('description')}")
+
+
+def telegram_send_document(path: Path, *, caption: str = "", filename: str = "",
+                           timeout: int = 120, data: bytes | None = None) -> dict:
+    """Upload a local file to the owner's Telegram chat via Bot API sendDocument.
+
+    Uses stdlib multipart/form-data so plugins need no extra HTTP dependency.
+    Pass `data` to upload pre-verified bytes read from an O_NOFOLLOW descriptor.
+    """
+    token, chat = _telegram_creds()
+    raw = data if data is not None else path.read_bytes()
+    name = (filename or path.name).replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
+    name = name.strip() or "file"
+    boundary = f"hostbroker-{secrets.token_hex(16)}"
+    crlf = b"\r\n"
+    parts: list[bytes] = []
+
+    def add_field(key: str, value: str) -> None:
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n".encode("utf-8")
+            + value.encode("utf-8")
+            + crlf
+        )
+
+    add_field("chat_id", chat)
+    if caption:
+        add_field("caption", caption[:1024])
+    parts.append(
+        (f"--{boundary}\r\n"
+         f"Content-Disposition: form-data; name=\"document\"; filename=\"{name}\"\r\n"
+         f"Content-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+        + raw
+        + crlf
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(parts)
+    req = urllib.request.Request(
+        f"{settings.telegram_api}/bot{token}/sendDocument",
+        data=payload,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode())
+    if not body.get("ok"):
+        raise RuntimeError(f"Telegram refused the document: {body.get('description')}")
+    return body
 
 
 # ---------------------------------------------------------------- the broker
