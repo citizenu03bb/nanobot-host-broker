@@ -48,6 +48,9 @@ class Settings:
     audit_dir: Path | None = None    # default: <state_dir>/audit
     audit_preview: int = 0           # characters of each result kept in the log (0: hash only)
     taint_window_s: int = 0          # rolling taint window in seconds (0: disabled)
+    policy_file: Path | None = None  # declarative tool policy (policy.toml); None: disabled
+    turn_file: Path | None = None    # per-turn context JSON written by the gateway
+    turn_ttl_s: int = 600            # max age of an active turn in seconds
 
 
 settings = Settings()
@@ -202,6 +205,53 @@ def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
 
 VALID_TRUST = ("trusted", "untrusted")
 VALID_EFFECT = ("read", "write_local", "outward", "admin")
+SELF_CONFIRM_TOOLS = frozenset({"gmail_draft_create"})
+
+
+def _policy_refusal(tool_name: str, trust: str, effect: str, self_confirm: bool) -> str | None:
+    from hostbroker import audit, policy, taint
+    decision, reason = policy.evaluate(tool_name, trust, effect)
+    if decision == "allow":
+        return None
+    if decision == "confirm":
+        if (self_confirm or tool_name in SELF_CONFIRM_TOOLS) and taint.active():
+            return None
+        audit.event(
+            "policy_denied",
+            tool=tool_name,
+            effect=effect,
+            trigger=policy.current_trigger(),
+            reason=f"confirmation required: {reason}",
+        )
+        return f"Refused by broker policy ({tool_name}): confirmation required ({reason})"
+    audit.event(
+        "policy_denied",
+        tool=tool_name,
+        effect=effect,
+        trigger=policy.current_trigger(),
+        reason=reason,
+    )
+    return f"Refused by broker policy ({tool_name}): {reason}"
+
+
+def _wrap_policy(tool_name: str, fn, *, trust: str, effect: str, self_confirm: bool = False):
+    """Enforce policy.toml before executing the tool."""
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def awrapper(*a, **kw):
+            refusal = _policy_refusal(tool_name, trust, effect, self_confirm)
+            if refusal is not None:
+                return refusal
+            return await fn(*a, **kw)
+        return awrapper
+
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        refusal = _policy_refusal(tool_name, trust, effect, self_confirm)
+        if refusal is not None:
+            return refusal
+        return fn(*a, **kw)
+    return wrapper
 
 
 def _wrap_taint(tool_name: str, fn):
@@ -239,7 +289,8 @@ class Broker:
         self.kinds: list[tuple[str, str]] = []
         self.tool_meta: dict[str, dict[str, str]] = {}
 
-    def tool(self, name: str | None = None, *, trust: str = "trusted", effect: str = "read"):
+    def tool(self, name: str | None = None, *, trust: str = "trusted", effect: str = "read",
+             self_confirm: bool = False):
         if trust not in VALID_TRUST:
             raise ValueError(f"invalid trust {trust!r}: expected one of {VALID_TRUST}")
         if effect not in VALID_EFFECT:
@@ -250,7 +301,8 @@ class Broker:
             tool_name = name or fn.__name__
             self.tool_meta[tool_name] = {"trust": trust, "effect": effect}
             inner = _wrap_taint(tool_name, fn) if trust == "untrusted" else fn
-            wrapped = audit.wrap(tool_name, inner, trust=trust, effect=effect)
+            gated = _wrap_policy(tool_name, inner, trust=trust, effect=effect, self_confirm=self_confirm)
+            wrapped = audit.wrap(tool_name, gated, trust=trust, effect=effect)
             self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(wrapped)
             return fn
         return register

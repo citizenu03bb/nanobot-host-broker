@@ -115,6 +115,38 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     if isinstance(taint_window_s, bool) or not isinstance(taint_window_s, int) or taint_window_s < 0:
         raise ConfigError(f"{path}: broker.taint_window_s must be an integer >= 0")
     settings.taint_window_s = taint_window_s
+    if "policy_file" in b:
+        raw_pf = b["policy_file"]
+        if not isinstance(raw_pf, str) or not raw_pf.strip():
+            raise ConfigError(f"{path}: broker.policy_file must be a non-empty path string")
+        pf = _expand(raw_pf, path.parent)
+        if not pf.is_file():
+            raise ConfigError(f"{path}: policy_file {pf} does not exist")
+        _safe(pf, untrusted, "policy file")
+        from hostbroker import policy
+        try:
+            policy.load(pf)
+        except policy.PolicyError as exc:
+            raise ConfigError(str(exc)) from exc
+        settings.policy_file = pf.resolve()
+    else:
+        settings.policy_file = None
+    if "turn_file" in b:
+        raw_tf = b["turn_file"]
+        if not isinstance(raw_tf, str) or not raw_tf.strip():
+            raise ConfigError(f"{path}: broker.turn_file must be a non-empty path string")
+        tf = _expand(raw_tf)
+        real_tf = tf.resolve()
+        for bad in untrusted:
+            if real_tf == bad or bad in real_tf.parents:
+                raise ConfigError(f"turn_file {tf} is inside {bad}, which the agent can write")
+        settings.turn_file = tf
+    else:
+        settings.turn_file = None
+    turn_ttl_s = b.get("turn_ttl_s", 600)
+    if isinstance(turn_ttl_s, bool) or not isinstance(turn_ttl_s, int) or turn_ttl_s < 1:
+        raise ConfigError(f"{path}: broker.turn_ttl_s must be an integer >= 1")
+    settings.turn_ttl_s = turn_ttl_s
     tg = cfg.get("telegram", {})
     settings.env_file = _expand(tg["env_file"]) if tg.get("env_file") else None
     settings.telegram_token_var = tg.get("token_var", "TELEGRAM_BOT_TOKEN")

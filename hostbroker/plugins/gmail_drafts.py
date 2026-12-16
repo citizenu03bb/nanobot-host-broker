@@ -58,7 +58,7 @@ def _request_draft_approval(to: str, subject: str, body: str,
 def register(broker, options: dict) -> None:
     require_approval_when_tainted = bool(options.get("require_approval_when_tainted", True))
 
-    @broker.tool(effect="outward")
+    @broker.tool(effect="outward", self_confirm=True)
     def gmail_draft_create(to: str, subject: str, body: str, reply_to_message_id: str = "",
                            cc: str = "") -> str:
         """Create a Gmail DRAFT for {owner} to review and send; nothing is ever sent.
