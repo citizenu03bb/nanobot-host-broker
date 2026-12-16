@@ -873,7 +873,7 @@ def register(broker, options: dict) -> None:
         """
         return guard(request, repo, task, acceptance)
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def code_task_run(request_id: str, code: str) -> str:
         """Start an approved code task in the background. Needs the code {owner} gave you."""
         return guard(run, request_id, code, codex or _default_codex(), timeout_s)
@@ -910,19 +910,19 @@ def register(broker, options: dict) -> None:
         """
         return guard(propose, run_id, revision, "followup", instruction, False, acceptance)
 
-    @broker.tool()
+    @broker.tool(effect="outward")
     def code_task_push(run_id: str, revision: int, acknowledge_failure: bool = False) -> str:
         """Ask {owner} to publish a single snapshot to the pinned task branch. No merge.
         Only set acknowledge_failure when {owner} explicitly accepts the unresolved failure.
         """
         return guard(propose, run_id, revision, "push", "", acknowledge_failure)
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def code_task_discard(run_id: str, revision: int) -> str:
         """Ask {owner} to remove this local worktree and task branch. Remote stays intact."""
         return guard(propose, run_id, revision, "discard")
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def code_task_apply(request_id: str, code: str) -> str:
         """Execute the stored action once, only on {owner}'s revision approval."""
         return guard(apply, request_id, code, codex or _default_codex(), timeout_s)

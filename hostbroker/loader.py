@@ -111,6 +111,10 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
         raise ConfigError(f"{path}: broker.audit must be true or false")
     settings.audit_dir = _expand(b["audit_dir"]) if "audit_dir" in b else None
     settings.audit_preview = int(b.get("audit_preview", 0))
+    taint_window_s = b.get("taint_window_s", 0)
+    if isinstance(taint_window_s, bool) or not isinstance(taint_window_s, int) or taint_window_s < 0:
+        raise ConfigError(f"{path}: broker.taint_window_s must be an integer >= 0")
+    settings.taint_window_s = taint_window_s
     tg = cfg.get("telegram", {})
     settings.env_file = _expand(tg["env_file"]) if tg.get("env_file") else None
     settings.telegram_token_var = tg.get("token_var", "TELEGRAM_BOT_TOKEN")

@@ -22,7 +22,7 @@ import secrets
 import time
 from pathlib import Path
 
-from hostbroker import audit, core
+from hostbroker import audit, core, taint
 from hostbroker.core import fill, settings, t
 
 TTL_S = 2 * 3600
@@ -75,7 +75,14 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
                  "salt": salt, "hash": _hash(salt, code), "created": time.time(),
                  "expires": time.time() + TTL_S, "attempts": 0}
     core.write_json(_file(), data)
-    audit.event("approval_requested", kind=kind, request_id=rid, summary=summary[:120])
+    active_taint = taint.active()
+    tainted_by = [entry["tool"] for entry in active_taint]
+    audit_fields: dict = {"kind": kind, "request_id": rid, "summary": summary[:120]}
+    if tainted_by:
+        audit_fields["tainted_by"] = tainted_by
+    audit.event("approval_requested", **audit_fields)
+    warning = taint.summary_line() if active_taint else ""
+    display_what = f"{warning}\n\n{what}" if warning else what
     reply = f"{kind} {rid} {code}"
     try:
         if settings.telegram_buttons:
@@ -93,7 +100,7 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
                 fr=("@WHAT@\n\nSi tu es d'accord, réponds à {agent} (dans n'importe quelle conversation) :\n"
                     "@REPLY@\n\nValable 2 h, une seule fois. Sinon, ignore ce message.")))
             buttons = None
-        text = template.replace("@REPLY@", reply).replace("@WHAT@", what)
+        text = template.replace("@REPLY@", reply).replace("@WHAT@", display_what)
         send(text, buttons=buttons, monospace=reply)
     except Exception as exc:  # noqa: BLE001 - report any delivery failure to the agent
         data.pop(rid, None)

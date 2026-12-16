@@ -150,7 +150,7 @@ def register(broker, options: dict) -> None:
     agent_sudo = Path(os.path.expanduser(options["agent_sudo"])) if "agent_sudo" in options else None
     total_s = float(options.get("total_seconds", ROOT_TOTAL_S))
 
-    @broker.tool()
+    @broker.tool(effect="admin")
     def root_request(command: list[str], reason: str, stdin: str = "") -> str:
         """Run ONE command as root on {owner}'s computer, after {owner} approves it on their phone.
 

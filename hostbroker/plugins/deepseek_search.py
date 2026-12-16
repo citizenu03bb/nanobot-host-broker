@@ -38,7 +38,7 @@ def register(broker, options: dict) -> None:
     def api_key() -> str:
         return os.environ.get(key_var) or core.env_file_values().get(key_var, "")
 
-    @broker.tool()
+    @broker.tool(trust="untrusted", effect="read")
     def web_search_deepseek(query: str, count: int = 5) -> str:
         """Paid web search (DeepSeek), only when web_search failed or found nothing useful.
 

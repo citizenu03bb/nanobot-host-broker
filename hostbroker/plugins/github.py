@@ -129,7 +129,7 @@ def register(broker, options: dict) -> None:
     github_digest.__doc__ = github_digest.__doc__.replace("@ACCOUNT@", f" (account {owner})" if owner else "")
     broker.tool()(github_digest)
 
-    @broker.tool()
+    @broker.tool(trust="untrusted", effect="read")
     def github_read(ref: str) -> str:
         """Read one GitHub issue or PR with its comments and reviews, e.g. "owner/repo#12". Read-only.
 

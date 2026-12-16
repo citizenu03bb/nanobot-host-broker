@@ -10,7 +10,7 @@ from hostbroker.google import gmail
 
 
 def register(broker, options: dict) -> None:
-    @broker.tool()
+    @broker.tool(trust="untrusted", effect="read")
     def gmail_search(query: str, max_results: int = 10) -> str:
         """Search {owner}'s Gmail (read-only) with Gmail search syntax.
 
@@ -24,7 +24,7 @@ def register(broker, options: dict) -> None:
         except gmail.GmailError as exc:
             return f"Gmail error: {exc}"
 
-    @broker.tool()
+    @broker.tool(trust="untrusted", effect="read")
     def gmail_read(message_id: str, max_chars: int = 12000) -> str:
         """Read one Gmail message (headers and text body) by the id gmail_search returned.
 

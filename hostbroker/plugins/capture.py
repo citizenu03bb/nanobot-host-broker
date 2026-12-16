@@ -322,7 +322,7 @@ def register(broker, options: dict) -> None:
             return f"capture error: {exc}"
         return "\n".join(f"{k} → {v}" for k, v in sorted(boxes.items())) or "(no inbox configured)"
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def capture(inbox: str, text: str, source: str = "text") -> str:
         """Append a dated note to one of {owner}'s capture inboxes (see capture_inboxes), append-only.
 
@@ -335,7 +335,7 @@ def register(broker, options: dict) -> None:
         except (CaptureError, OSError) as exc:
             return f"capture error: {exc}"
 
-    @broker.tool()
+    @broker.tool(trust="untrusted", effect="read")
     def capture_read(inbox: str = "", since: str = "", limit: int = 20, offset: int = 0) -> str:
         """Read captured notes from {owner}'s capture inboxes (read-only, newest first).
 

@@ -40,6 +40,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from hostbroker import taint
 from hostbroker.core import settings
 
 LONG_STRING = 400
@@ -129,12 +130,17 @@ def _args(fn, a, kw) -> dict:
     return {k: redact(v, k) for k, v in raw.items()}
 
 
-def _record(tool: str, args: dict, t0: float, out=None, exc: BaseException | None = None) -> None:
+def _record(tool: str, args: dict, t0: float, out=None, exc: BaseException | None = None,
+            *, trust: str = "trusted", effect: str = "read",
+            tainted_by: list[str] | None = None) -> None:
     global _seq
     _seq += 1
-    rec = {"event": "tool_call", "seq": _seq, "tool": tool, "args": args,
+    rec = {"event": "tool_call", "seq": _seq, "tool": tool, "trust": trust, "effect": effect,
+           "args": args,
            "args_sha256": _sha(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)),
            "ok": exc is None, "ms": int((time.monotonic() - t0) * 1000)}
+    if tainted_by:
+        rec["tainted_by"] = tainted_by
     if exc is not None:
         rec["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     else:
@@ -142,7 +148,7 @@ def _record(tool: str, args: dict, t0: float, out=None, exc: BaseException | Non
     _write(rec)
 
 
-def wrap(name: str, fn):
+def wrap(name: str, fn, *, trust: str = "trusted", effect: str = "read"):
     """fn with every call recorded; fn unchanged when the log is off. Keeps the
     signature and name, so the tool schema the agent sees does not change."""
     if not settings.audit:
@@ -152,12 +158,13 @@ def wrap(name: str, fn):
         async def awrapper(*a, **kw):
             t0 = time.monotonic()
             args = _args(fn, a, kw)
+            tainted_by = [e["tool"] for e in taint.active()]
             try:
                 out = await fn(*a, **kw)
             except BaseException as exc:
-                _record(name, args, t0, exc=exc)
+                _record(name, args, t0, exc=exc, trust=trust, effect=effect, tainted_by=tainted_by)
                 raise
-            _record(name, args, t0, out=out)
+            _record(name, args, t0, out=out, trust=trust, effect=effect, tainted_by=tainted_by)
             return out
         return awrapper
 
@@ -165,11 +172,12 @@ def wrap(name: str, fn):
     def wrapper(*a, **kw):
         t0 = time.monotonic()
         args = _args(fn, a, kw)
+        tainted_by = [e["tool"] for e in taint.active()]
         try:
             out = fn(*a, **kw)
         except BaseException as exc:
-            _record(name, args, t0, exc=exc)
+            _record(name, args, t0, exc=exc, trust=trust, effect=effect, tainted_by=tainted_by)
             raise
-        _record(name, args, t0, out=out)
+        _record(name, args, t0, out=out, trust=trust, effect=effect, tainted_by=tainted_by)
         return out
     return wrapper

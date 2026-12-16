@@ -41,7 +41,7 @@ def register(broker, options: dict) -> None:
     """
     broker.tool()(calendar_event_request)
 
-    @broker.tool()
+    @broker.tool(effect="outward")
     def calendar_event_create(request_id: str, code: str) -> str:
         """Create an approved calendar event. Needs the code {owner} gave you. Never guess a code."""
         return guard(gwrite.event_create, request_id, code)

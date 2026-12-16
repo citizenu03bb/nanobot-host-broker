@@ -412,7 +412,7 @@ def register(broker, options: dict) -> None:
         start = (q.get("t") or q.get("start") or [""])[0]
         return url, "v" in q and "list" in q, seconds(start) if start else None
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def tv_cast(url: str, device: str = "", start_seconds: int = -1) -> str:
         """Play a YouTube video on one of {owner}'s TVs (Chromecast), e.g. "replay that video on the TV".
 
@@ -445,7 +445,7 @@ def register(broker, options: dict) -> None:
         audio = original_audio(key) if original_audio_on else ""
         return f"casting to {devices[key].get('name', key)}: {result}" + (f"\n{audio}" if audio else "")
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def tv_control(action: str, device: str = "", value: int = -1) -> str:
         """Control what plays on one of {owner}'s TVs or media renderers.
 
@@ -537,7 +537,7 @@ def register(broker, options: dict) -> None:
                 "volume_down, seek, forward, rewind, original_audio"
                 + (", home (Android TV boxes only)" if remote_devices else ""))
 
-    @broker.tool()
+    @broker.tool(effect="write_local")
     def tv_open(url: str, device: str = "") -> str:
         """Open a film or series in a streaming app (e.g. Disney+) on {owner}'s Android TV box.
 
@@ -685,7 +685,7 @@ def register(broker, options: dict) -> None:
                 lines.append("(scan cap reached; narrow with root= or query=)")
             return cap("\n".join(lines))
 
-        @broker.tool()
+        @broker.tool(effect="write_local")
         def tv_cast_file(path: str, device: str = "") -> str:
             """Play a local audio or video file on one of {owner}'s DLNA renderers.
 

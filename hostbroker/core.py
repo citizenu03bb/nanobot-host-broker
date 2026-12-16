@@ -9,6 +9,8 @@ one-time code the owner sends back (approvals.py) or their own approval path.
 from __future__ import annotations
 
 import fcntl
+import functools
+import inspect
 import json
 import os
 import re
@@ -45,6 +47,7 @@ class Settings:
     audit: bool = False              # append-only log of tool calls and approvals (audit.py)
     audit_dir: Path | None = None    # default: <state_dir>/audit
     audit_preview: int = 0           # characters of each result kept in the log (0: hash only)
+    taint_window_s: int = 0          # rolling taint window in seconds (0: disabled)
 
 
 settings = Settings()
@@ -197,6 +200,29 @@ def telegram_send(text: str, buttons: list[list[tuple[str, str]]] | None = None,
 
 # ---------------------------------------------------------------- the broker
 
+VALID_TRUST = ("trusted", "untrusted")
+VALID_EFFECT = ("read", "write_local", "outward", "admin")
+
+
+def _wrap_taint(tool_name: str, fn):
+    """Mark tool_name in the taint window when an untrusted tool returns cleanly."""
+    from hostbroker import taint
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def awrapper(*a, **kw):
+            out = await fn(*a, **kw)
+            taint.mark(tool_name)
+            return out
+        return awrapper
+
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        out = fn(*a, **kw)
+        taint.mark(tool_name)
+        return out
+    return wrapper
+
+
 class Broker:
     """What a plugin's register(broker, options) gets.
 
@@ -211,11 +237,20 @@ class Broker:
         self.settings = settings
         self.startup = []
         self.kinds: list[tuple[str, str]] = []
+        self.tool_meta: dict[str, dict[str, str]] = {}
 
-    def tool(self, name: str | None = None):
+    def tool(self, name: str | None = None, *, trust: str = "trusted", effect: str = "read"):
+        if trust not in VALID_TRUST:
+            raise ValueError(f"invalid trust {trust!r}: expected one of {VALID_TRUST}")
+        if effect not in VALID_EFFECT:
+            raise ValueError(f"invalid effect {effect!r}: expected one of {VALID_EFFECT}")
+
         def register(fn):
             from hostbroker import audit
-            wrapped = audit.wrap(name or fn.__name__, fn)
+            tool_name = name or fn.__name__
+            self.tool_meta[tool_name] = {"trust": trust, "effect": effect}
+            inner = _wrap_taint(tool_name, fn) if trust == "untrusted" else fn
+            wrapped = audit.wrap(tool_name, inner, trust=trust, effect=effect)
             self.mcp.tool(name=name, description=fill(dedent_doc(fn.__doc__ or "")))(wrapped)
             return fn
         return register
