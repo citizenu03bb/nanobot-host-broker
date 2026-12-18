@@ -1,6 +1,6 @@
 # Plan : installation en une commande et `doctor`
 
-- **Statut :** plan validé dans ses grandes lignes, non implémenté
+- **Statut :** phase 1 (`doctor`) implémentée le 2026-12-18 ; phases 2 à 4 à faire
 - **Date :** 2026-12-18
 - **Origine :** revue externe du 2026-12-18 (« pas clé en main », prérequis absents de l'Install)
 
@@ -23,7 +23,9 @@ Ensuite, les réglages de chaque plugin peuvent aussi se faire sur Telegram, en 
 - Le **patch de contexte de tour est appliqué par `setup`**, jamais par l'agent. Aucun outil MCP ne modifie le code de nanobot.
 - `doctor` est **un seul code exposé deux fois** : en ligne de commande, et comme outil MCP en lecture seule.
 
-## Phase 1 : `doctor`
+## Phase 1 : `doctor` (fait)
+
+Implémenté dans `hostbroker/doctor.py`, testé dans `tests/test_doctor.py`. Écarts avec ce qui suit : sans `turn_file`, le patch est signalé `ok` (optionnel) ; une entrée MCP trouvée seulement par son nom (lanceur maison) donne un `warn`, faute de pouvoir vérifier la config qu'elle charge ; la vérification de version de nanobot utilise `turn_patch.TESTED_NANOBOT`.
 
 En premier, parce que `setup` se termine en l'appelant, et parce que c'est le principal manque relevé par la revue.
 

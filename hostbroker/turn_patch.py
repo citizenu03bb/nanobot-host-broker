@@ -67,6 +67,7 @@ _MCP_STRIP_RE = re.compile(
     re.S,
 )
 
+TESTED_NANOBOT = "0.5.1"   # the nanobot-ai version whose anchors this patch matches
 TARGET_FILES = ("agent/loop.py", "agent/tools/execution.py", "agent/tools/mcp.py")
 PAYLOAD_SRC = Path(__file__).resolve().parent / "helpers" / "turn_context.py"
 

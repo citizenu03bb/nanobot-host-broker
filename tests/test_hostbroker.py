@@ -88,7 +88,7 @@ class Loader(Base):
     def test_no_approval_tool_without_gated_plugins(self):
         broker = build(self.config(plugins=("gmail", "github")))
         names = {t.name for t in asyncio.run(broker.mcp.list_tools())}
-        self.assertEqual(names, {"gmail_search", "gmail_read", "github_digest", "github_read"})
+        self.assertEqual(names, {"gmail_search", "gmail_read", "github_digest", "github_read", "broker_doctor"})
 
     def test_local_plugin(self):
         (self.tmp / "plugins").mkdir()

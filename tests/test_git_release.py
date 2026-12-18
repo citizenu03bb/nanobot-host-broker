@@ -97,7 +97,7 @@ class GitReleaseTests(unittest.TestCase):
     def test_no_approval_tools_registered(self):
         broker = build(self.cfg_path)
         names = {t.name for t in asyncio.run(broker.mcp.list_tools())}
-        self.assertEqual(names, {"git_release_status"})
+        self.assertEqual(names, {"git_release_status", "broker_doctor"})
 
     def test_clean_synced_tagged_repo(self):
         _, repo = self._make_remote_and_clone("alpha")

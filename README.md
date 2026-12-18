@@ -55,6 +55,16 @@ Then add the server to nanobot's config (`~/.nanobot/config.json`, under `tools.
 
 Optional: to judge each tool call by its own turn (cron or chat, per-session taint), install the [turn-context patch](#installing-the-turn-context-patch).
 
+Finally, check the whole setup:
+
+```bash
+~/.nanobot/venv/bin/python -m hostbroker doctor --config ~/hostbroker/config.toml
+```
+
+`doctor` checks the sandbox (`bwrap` installed and able to start), nanobot's config (sandbox, workspace restriction, the MCP entry, `toolTimeout`, approval buttons), Telegram (env file, token, chat, and the bot answering), the turn-context patch when `turn_file` is set, each loaded plugin's prerequisites, and that Google tokens still refresh. Each problem comes with the command that fixes it. It never prints a token or a full chat id. `--offline` skips the Telegram and Google network calls, `--json` prints machine-readable output, and `--nanobot-dir` points to nanobot's folder if it isn't `~/.nanobot`. Exit code: 0 all good, 1 a failure, 2 warnings only.
+
+The agent can run the same checks through the read-only tool `broker_doctor`, which lists only warnings and failures.
+
 ## Configuration
 
 One TOML file. `[broker]`:

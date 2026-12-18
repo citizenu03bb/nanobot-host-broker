@@ -375,13 +375,17 @@ def build(path: Path) -> Broker:
     for name in plugins_list:
         register = _load_plugin_register(name, untrusted)
         register(broker, options.get(name, {}))
+        broker.plugins.append((name, options.get(name, {}), sys.modules.get(register.__module__)))
     for name, opts in conf_d_plugins:
         register = _load_plugin_register(name, untrusted)
         register(broker, opts)
+        broker.plugins.append((name, opts, sys.modules.get(register.__module__)))
     for name in local_list:
         if not isinstance(name, str) or not name.isidentifier():
             raise ConfigError(f"bad plugin name {name!r}")
-        _import_local(name, folders).register(broker, options.get(name, {}))
+        module = _import_local(name, folders)
+        module.register(broker, options.get(name, {}))
+        broker.plugins.append((name, options.get(name, {}), module))
     if settings.policy_file is not None:
         from hostbroker import policy
         bad = policy.check_confirm_handlers(broker.tool_meta)

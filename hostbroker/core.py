@@ -403,6 +403,7 @@ class Broker:
         self.startup = []
         self.kinds: list[tuple[str, str]] = []
         self.tool_meta: dict[str, dict[str, str]] = {}
+        self.plugins: list[tuple[str, dict, object]] = []   # (name, options, module), set by the loader
 
     def tool(self, name: str | None = None, *, trust: str = "trusted", effect: str = "read",
              self_confirm: bool = False):
@@ -428,7 +429,22 @@ class Broker:
         self.kinds.append((kind, tool))
 
     def finish(self) -> None:
-        """Register the core tools that depend on what the plugins declared."""
+        """Register the core tools: broker_doctor, and those that depend on what the plugins declared."""
+        broker = self
+
+        def broker_doctor() -> str:
+            """Check that this host broker can work, and say how to fix what doesn't.
+
+            Covers the sandbox (bwrap), nanobot's config (sandbox, MCP entry, toolTimeout),
+            Telegram (token, chat, bot), the turn-context patch and every loaded plugin's
+            prerequisites, including Google tokens. Read-only; lists warnings and failures,
+            each with the command that fixes it. Relay them to {owner} as they are.
+            """
+            from hostbroker import doctor
+            checks = doctor.run_checks(broker)
+            return doctor.format_text(checks, problems_only=True)
+
+        self.tool()(broker_doctor)
         if not self.kinds:
             return
         from hostbroker import approvals
