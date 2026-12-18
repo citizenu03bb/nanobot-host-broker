@@ -129,6 +129,34 @@ def _render_policy() -> str:
         'when_tainted = "deny"\n'
         'when_cron = "deny"\n'
         'when_unknown = "deny"\n'
+        "\n"
+        "[tools.calendar_event_create]\n"
+        "# Outward; already gated by a Telegram approval code, so no extra confirm step.\n"
+        'when_clean = "allow"\n'
+        'when_tainted = "allow"\n'
+        'when_cron = "deny"\n'
+        'when_unknown = "deny"\n'
+        "\n"
+        "[tools.gmail_draft_confirm]\n"
+        "# Outward; already gated by a Telegram approval code, so no extra confirm step.\n"
+        'when_clean = "allow"\n'
+        'when_tainted = "allow"\n'
+        'when_cron = "deny"\n'
+        'when_unknown = "deny"\n'
+        "\n"
+        "[tools.file_send_confirm]\n"
+        "# Outward; already gated by a Telegram approval code, so no extra confirm step.\n"
+        'when_clean = "allow"\n'
+        'when_tainted = "allow"\n'
+        'when_cron = "deny"\n'
+        'when_unknown = "deny"\n'
+        "\n"
+        "[tools.code_task_push]\n"
+        "# Outward; already gated by a Telegram approval code, so no extra confirm step.\n"
+        'when_clean = "allow"\n'
+        'when_tainted = "allow"\n'
+        'when_cron = "deny"\n'
+        'when_unknown = "deny"\n'
     )
 
 
