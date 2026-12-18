@@ -344,6 +344,7 @@ class PluginAnnotationAndGmailDraftTests(TaintBase):
             self.assertIn("bob@example.com", msg)
             self.assertIn("Hello", msg)
             self.assertIn("abcdef1234", msg)
+            self.assertIn("Body text", msg)
 
             m = re.search(r"draft ([0-9a-f]{8}) (\d{6})", msg)
             self.assertIsNotNone(m)
@@ -354,6 +355,37 @@ class PluginAnnotationAndGmailDraftTests(TaintBase):
             dc.assert_called_once_with(
                 "Alice <alice@example.com>", "Hello", "Body text", "abcdef1234", "bob@example.com"
             )
+
+    def test_gmail_draft_long_body_sent_as_document(self):
+        b = build(self.write_cfg('plugins = ["gmail_drafts"]\ntaint_window_s = 300\n'))
+        taint.mark("gmail_read")
+        body = "start " + "x" * 5000 + " TAIL-MARKER"
+        docs: list[tuple[str, bytes]] = []
+        with mock.patch.object(core, "telegram_send_document",
+                               side_effect=lambda path, **kw: docs.append((kw["filename"], kw["data"]))), \
+                mock.patch.object(gwrite, "draft_create") as dc:
+            out = call(b, "gmail_draft_create", to="alice@example.com", subject="Long", body=body)
+        dc.assert_not_called()
+        self.assertIn("gmail_draft_confirm", out)
+        self.assertEqual(len(docs), 1)
+        name, data = docs[0]
+        self.assertEqual(data.decode(), body)
+        self.assertRegex(name, r"^draft-[0-9a-f]{8}\.txt$")
+        msg = self.sent[0]
+        self.assertIn(name, msg)
+        self.assertIn("start xxx", msg)
+        self.assertNotIn("TAIL-MARKER", msg)
+        self.assertLess(core.utf16_len(msg), 4096)
+
+    def test_gmail_draft_no_approval_when_document_fails(self):
+        b = build(self.write_cfg('plugins = ["gmail_drafts"]\ntaint_window_s = 300\n'))
+        taint.mark("gmail_read")
+        with mock.patch.object(core, "telegram_send_document", side_effect=OSError("network down")), \
+                mock.patch.object(gwrite, "draft_create") as dc:
+            out = call(b, "gmail_draft_create", to="alice@example.com", subject="Long", body="y" * 5000)
+        dc.assert_not_called()
+        self.assertIn("could not send the draft text", out)
+        self.assertEqual(self.sent, [])
 
     def test_gmail_draft_option_disables_step_up(self):
         cfg = self.write_cfg(textwrap.dedent("""

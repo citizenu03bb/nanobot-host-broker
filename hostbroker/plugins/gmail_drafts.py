@@ -5,15 +5,49 @@ read-only one: `python -m hostbroker.google.auth --config FILE --write`.
 When the rolling taint window is active (recent untrusted external read) and
 require_approval_when_tainted is enabled (default: true), gmail_draft_create
 steps up to Telegram one-time-code approval (confirmed via gmail_draft_confirm).
+The approval message shows the body the draft will hold, so the owner approves
+the text and not only its recipients: in full up to INLINE_BODY_MAX, otherwise
+as an excerpt, with the full text sent just before as a .txt document.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+from pathlib import Path
 
-from hostbroker import approvals, taint
+from hostbroker import approvals, core, taint
 from hostbroker.core import fill, t
 from hostbroker.google import gmail, gwrite
+
+# Telegram caps a message at 4096 UTF-16 units; keep room for the header,
+# the taint warning and the reply line.
+INLINE_BODY_MAX = 2500
+EXCERPT_CHARS = 1000
+RULE = "────────"
+
+
+def _body_lines(body: str) -> list[str]:
+    """The lines that show the draft body in the approval message.
+
+    A long body goes out first as a document named after its SHA-256 prefix,
+    and the message names the same prefix so the owner can match the two.
+    """
+    if core.utf16_len(body) <= INLINE_BODY_MAX:
+        return ["", t(en="Text:", fr="Texte :"), RULE, body, RULE]
+    fp = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
+    name = f"draft-{fp}.txt"
+    try:
+        core.telegram_send_document(
+            Path(name), filename=name, data=body.encode("utf-8"),
+            caption=t(en=f"Full text of the draft awaiting approval ({fp})",
+                      fr=f"Texte complet du brouillon en attente d'approbation ({fp})"))
+    except Exception as exc:  # noqa: BLE001 - no approval without the full text shown
+        raise approvals.ApprovalError(f"could not send the draft text: {exc}") from exc
+    return ["", t(en=f"Text ({len(body)} characters, start below): full text in {name}, sent just before.",
+                  fr=f"Texte ({len(body)} caractères, début ci-dessous) : texte complet dans {name}, "
+                     "envoyé juste avant."),
+            RULE, body[:EXCERPT_CHARS] + " […]", RULE]
 
 
 def _request_draft_approval(to: str, subject: str, body: str,
@@ -42,6 +76,7 @@ def _request_draft_approval(to: str, subject: str, body: str,
     lines.append(t(en=f"Subject: {subj_display}", fr=f"Objet : {subj_display}"))
     if reply_id:
         lines.append(t(en=f"Reply-To message: {reply_id}", fr=f"En réponse au message : {reply_id}"))
+    lines += _body_lines(body)
     what = "\n".join(lines)
     summary = f"draft to {to_display}: {subj_display}"
     payload = {
