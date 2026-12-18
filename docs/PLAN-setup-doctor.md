@@ -9,15 +9,16 @@
 Sur l'ordinateur qui fait tourner nanobot :
 
 1. **une seule commande**, qui installe et configure tout ce qui peut l'être sans l'utilisateur ;
-2. **ce qui demande l'utilisateur** (mot de passe sudo, accord Google) se fait pendant cette même commande, au moment où c'est nécessaire, et nulle part ailleurs ;
+2. **ce qui demande l'utilisateur** (mot de passe sudo ; accord Google seulement pour qui a choisi un plugin Google) se fait pendant cette même commande, au moment où c'est nécessaire, et nulle part ailleurs ;
 3. une **vérification finale** qui dit ce qui marche et, pour chaque problème, la commande qui le corrige.
 
 Ensuite, les réglages de chaque plugin peuvent aussi se faire sur Telegram, en parlant à l'agent (`extension_configure_*`, déjà en place).
 
 ## Décisions prises
 
-- `setup` ne pose **aucune question à lui**. Seuls sudo (mot de passe) et Google (consentement dans le navigateur) interviennent, et `setup` annonce chacun avant de le déclencher. Tout le reste passe par des drapeaux et des valeurs par défaut sûres.
+- `setup` ne pose **aucune question à lui**. Seuls sudo (mot de passe) et, si l'utilisateur a choisi un plugin Google, Google (consentement dans le navigateur) interviennent, et `setup` annonce chacun avant de le déclencher. Tout le reste passe par des drapeaux et des valeurs par défaut sûres.
 - `setup` **écrit lui-même** la config nanobot, bac à sable compris (`tools.exec.sandbox: "bwrap"`, `restrictToWorkspace: true`), après une copie de sauvegarde.
+- **Aucun compte tiers n'est imposé.** Par défaut, `setup` n'active aucun plugin Google et n'en parle pas : l'installation se termine sans compte Google ni projet Google Cloud. Les plugins Google sont un choix explicite (`--plugins`), pour qui a déjà un compte et accepte de créer un client OAuth.
 - `setup` **installe `bwrap`** s'il manque (voir l'étape 0 de la phase 2).
 - Le **patch de contexte de tour est appliqué par `setup`**, jamais par l'agent. Aucun outil MCP ne modifie le code de nanobot.
 - `doctor` est **un seul code exposé deux fois** : en ligne de commande, et comme outil MCP en lecture seule.
@@ -51,8 +52,10 @@ En premier, parce que `setup` se termine en l'appelant, et parce que c'est le pr
 ## Phase 2 : `setup`
 
 ```bash
-~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker && ~/.nanobot/venv/bin/python -m hostbroker setup --plugins gmail,calendar
+~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker && ~/.nanobot/venv/bin/python -m hostbroker setup
 ```
+
+Avec des plugins choisis d'avance : `… setup --plugins root,file_send`. Les plugins Google (`gmail`, `gmail_drafts`, `calendar`) ne sont jamais activés par défaut.
 
 **Étapes**, dans l'ordre. Chacune peut être relancée sans effet de bord.
 
@@ -75,7 +78,9 @@ En premier, parce que `setup` se termine en l'appelant, et parce que c'est le pr
 
 **Tests** : fusion de `config.json` (fichier absent, entrée `host` déjà présente, clés inconnues gardées, sauvegarde créée), idempotence (deux `setup` de suite produisent le même résultat), version de nanobot inattendue, `--dry-run` qui n'écrit rien et ne lance pas sudo, gestionnaire de paquets introuvable.
 
-## Phase 3 : Google pendant `setup`
+## Phase 3 : Google pendant `setup`, pour qui l'a choisi
+
+Cette phase ne concerne que l'utilisateur qui a demandé un plugin Google. Sans cela, `setup` ne mentionne Google nulle part, et `doctor` ne vérifie rien de Google.
 
 L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.google.auth` convient tel quel : serveur sur `127.0.0.1`, redirection, PKCE. `setup` l'intègre au lieu de le laisser comme étape séparée.
 
@@ -88,7 +93,7 @@ L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.
 
 ## Phase 4 : documentation et version
 
-- Réécrire la section Install autour de `setup` : une commande, ce qu'elle va demander (sudo, navigateur Google), puis `doctor`. La voie manuelle (`init`, édition à la main) passe dans une sous-section.
+- Réécrire la section Install autour de `setup` : une commande, ce qu'elle va demander (sudo), puis `doctor`. Les plugins Google ont leur propre sous-section, présentée comme une option. La voie manuelle (`init`, édition à la main) passe dans une sous-section.
 - Écrire `docs/google-client.md`.
 - Taguer `v0.2.0` à la fin, et donner dans le README l'install par tag plutôt que par `main`.
 
@@ -96,3 +101,5 @@ L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.
 
 1. Une appli Google « External » passée en « Production » sans validation garde-t-elle des refresh tokens au-delà de 7 jours avec les scopes Gmail (scopes « restricted ») ? Si oui, le guide devrait recommander ce passage, et le problème des 7 jours disparaît. À vérifier dans la documentation Google avant d'écrire le guide.
 2. `setup` doit-il aussi installer le lanceur `examples/nanobot-bwrap`, qui coupe le réseau du bac à sable (section « Taking the network away from the sandbox ») ? Il demande lui aussi sudo, et pourrait se faire dans le même appel que `bwrap`. Proposition : oui, derrière `--no-network-sandbox` pour qui n'en veut pas.
+3. **Courriel et agenda sans Google.** Aujourd'hui, seuls les plugins Google donnent le courriel et l'agenda. Des plugins IMAP (lecture), SMTP ou brouillon IMAP (écriture) et CalDAV serviraient tout le monde (Fastmail, Proton via Bridge, Nextcloud, fournisseurs d'accès, et Gmail aussi par mot de passe d'application) sans projet Google Cloud ni expiration à 7 jours. C'est hors de ce plan, mais c'est la vraie réponse au « pas de compte Google ».
+4. **Le même problème avec Telegram.** Les approbations passent uniquement par Telegram (`core.telegram_send`), alors que nanobot gère d'autres canaux (Signal, Matrix, Discord, WhatsApp, e-mail…). Un utilisateur de nanobot sur Signal doit aujourd'hui créer un compte Telegram juste pour approuver. `approvals.request()` accepte déjà une fonction `send` : ouvrir les approbations aux autres canaux de nanobot est faisable, mais hors de ce plan. En attendant, le README doit dire clairement que Telegram est obligatoire.
