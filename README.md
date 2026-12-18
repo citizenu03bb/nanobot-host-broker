@@ -122,7 +122,7 @@ python -m hostbroker.turn_patch --remove
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 | `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui]"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
 | `gateway` | `gateway_uptime`, `gateway_restart` | systemd user session (`systemctl --user`, `systemd-run --user`); see [Gateway](#gateway) |
-| `extensions` | `extensions_catalog`, `extension_info`, `extension_configure_request`, `extension_configure_apply` | `[broker] conf_dir = "conf.d"`; lets the agent inspect available extensions/prerequisites and propose Telegram-approved `conf.d/<name>.toml` changes (never touches `root`, `extensions`, `codetask`, `local_plugins`, or plugins declared in `config.toml`) |
+| `extensions` | `extensions_catalog`, `extension_info`, `extension_configure_request`, `extension_configure_apply`, `extension_update_check`, `extension_update_request`, `extension_update_apply` | `[broker] conf_dir = "conf.d"`; lets the agent inspect available extensions/prerequisites and propose Telegram-approved `conf.d/<name>.toml` changes (never touches `root`, `extensions`, `codetask`, `local_plugins`, or plugins declared in `config.toml`) |
 
 When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
 
@@ -245,6 +245,29 @@ my_tool = "my_pkg.hostbroker_plugin:register"
 ```
 
 Installed entry points are never loaded automatically; they become available only when explicitly listed in `[broker] plugins` or enabled in `conf.d/<name>.toml`. Before importing any entry-point module, the loader validates every dotted module component and package directory on disk (`find_spec` + `_safe()`). Optional `META` and `check_prereqs(options)` attributes on the module allow `extensions_catalog` / `extension_info` to display its schema and local prerequisites.
+
+### Updating entry-point plugins
+
+A plugin shipped in its own package is updated from its local git repository,
+never by name from a package index (a name there may belong to someone else):
+
+- `python -m hostbroker.updates --pin <dist>` installs the commit published on
+  the repo's `origin` (fetched over https for GitHub), non-editable and
+  `--no-deps`, so edits or branch switches in the working tree no longer change
+  the live broker. `--list` shows every plugin distribution's state; `--check`
+  prints one line per thing to act on (for host checks; new commits are
+  reported once each).
+- `extension_update_check` (read) tells the agent which plugins have new
+  published commits. `extension_update_request(name, rev="")` sends the owner
+  the commit list, diffstat and flags (dependencies changed, broker plugin code
+  changed) for approval; `rev` must be a published commit (rollback).
+  `extension_update_apply` checks the install did not change since, pins the
+  commit, requires `pip check` not to get worse and the broker to still start,
+  and restores the previous install otherwise. If the tool list changed it does
+  not restart the gateway, so the owner can review `policy.toml` first.
+- Never managed this way: the core broker itself and any distribution that
+  provides `root`, `codetask` or `extensions`; repositories inside
+  `untrusted_paths` or writable by others are refused.
 
 ## Tests
 

@@ -332,3 +332,24 @@ when_clean = "allow"
 when_tainted = "deny"
 when_cron = "deny"
 when_unknown = "deny"
+
+[tools.extension_update_check]
+# Read-only: installed vs published commit of each plugin distribution (no commit text).
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.extension_update_request]
+# Admin; the owner sees the commit list on Telegram (fail-closed on taint, cron, and unknown turns).
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"
+
+[tools.extension_update_apply]
+# Admin; consumes the one-time code, pins the approved commit (fail-closed on taint, cron, unknown).
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"

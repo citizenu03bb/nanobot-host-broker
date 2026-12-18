@@ -1,4 +1,5 @@
-"""extensions_catalog, extension_info, extension_configure_request, extension_configure_apply.
+"""extensions_catalog, extension_info, extension_configure_request, extension_configure_apply,
+extension_update_check, extension_update_request, extension_update_apply.
 
 Opt-in plugin allowing the agent to inspect available broker extensions and
 propose approval-gated configuration changes written atomically to ``conf.d/``.
@@ -21,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from hostbroker import approvals, core, extensions_meta, loader
+from hostbroker import approvals, core, extensions_meta, loader, updates
 from hostbroker.core import fill, settings, t
 
 _BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -376,3 +377,191 @@ def register(broker, options: dict) -> None:
         )
 
     broker.approval_kind("extension", "extension_configure_apply")
+
+    # ------------------------------------------------------------------ updates
+    # Plugin distributions (entry points in hostbroker.plugins) are updated
+    # from their local git repo, pinned to a published commit of origin: never
+    # by name from a package index, never the core broker itself.
+
+    def _updatable(name: str) -> tuple[dict | None, str]:
+        clean = (name or "").strip()
+        if not clean or not re.fullmatch(r"[A-Za-z0-9_.-]+", clean):
+            return None, f"Refused: invalid extension name {name!r}."
+        entry = updates.find(clean)
+        if entry is None:
+            return None, f"Refused: {clean!r} is not an installed plugin distribution."
+        if entry["core"]:
+            return None, ("Refused: the core broker is updated by hand on the host "
+                          "(git pull in its repo, then restart the gateway).")
+        bad = sorted(set(entry["plugins"]) & extensions_meta.NON_MANAGED_PLUGINS)
+        if bad:
+            return None, f"Refused: {entry['dist']} provides security-critical plugins {bad}."
+        if not entry.get("repo"):
+            return None, f"Refused: {entry['dist']} was not installed from a local git repo."
+        try:
+            loader._safe(Path(entry["repo"]), settings.untrusted_paths, "plugin repo")
+            loader._safe(Path(entry["repo"]) / ".git" / "config", settings.untrusted_paths,
+                         "plugin repo git config")
+        except (loader.ConfigError, OSError) as exc:
+            return None, f"Refused: {exc}"
+        return entry, ""
+
+    @broker.tool(trust="trusted", effect="read")
+    def extension_update_check(name: str = "") -> str:
+        """Which broker plugin distributions have a newer published version.
+
+        Compares the installed commit of each plugin distribution (or only
+        `name`) with the tip of its origin repository. Returns JSON states:
+        current, update-available (with `behind` commit count), ahead-of-origin,
+        diverged, fetch-failed. To update, call extension_update_request(name).
+        """
+        entries = updates.installed()
+        if name:
+            entries = [e for e in entries if name in e["plugins"] or e["dist"] == name]
+            if not entries:
+                return json.dumps({"error": f"unknown plugin distribution {name!r}"})
+        out = []
+        for e in entries:
+            st = updates.status(e)
+            out.append({k: st.get(k) for k in ("dist", "plugins", "core", "kind", "state", "behind",
+                                                "upstream_describe", "error") if st.get(k) is not None})
+        return json.dumps(out, indent=2)
+
+    @broker.tool(trust="trusted", effect="admin")
+    def extension_update_request(name: str, rev: str = "") -> str:
+        """Ask {owner} to approve updating a broker plugin distribution.
+
+        `name` is a plugin name (as in extensions_catalog) or its distribution.
+        Without `rev`, the target is the newest commit published on origin.
+        `rev` (a full commit sha) selects another published commit, e.g. to roll
+        back. {owner} sees the commit list on Telegram; when the approval
+        arrives, call extension_update_apply. The core broker and
+        security-critical plugins are never updated this way.
+        """
+        entry, why = _updatable(name)
+        if entry is None:
+            return why
+        repo = Path(entry["repo"])
+        upstream, err = updates.fetch_upstream(repo)
+        if not upstream:
+            return f"Error: cannot reach {entry['dist']}'s origin: {err}"
+        target = (rev or "").strip().lower() or upstream
+        if not updates.SHA_RE.match(target):
+            return "Refused: rev must be a full 40-character commit sha."
+        if not updates.is_ancestor(repo, target, upstream):
+            return f"Refused: {target[:12]} is not a published commit of {entry['dist']} (not on origin)."
+        current = entry.get("commit") or ""
+        if current == target and entry["kind"] == "vcs":
+            return f"No change: {entry['dist']} is already pinned to {updates.describe(repo, target)}."
+        if current and updates.is_ancestor(repo, current, target):
+            summary = updates.change_summary(repo, current, target)
+            direction_en, direction_fr = "update", "mise à jour"
+        elif current and updates.is_ancestor(repo, target, current):
+            summary = updates.change_summary(repo, target, current)
+            direction_en, direction_fr = "rollback", "retour en arrière"
+        else:
+            summary = {"log": "", "shortstat": "", "deps_changed": False, "plugin_changed": True,
+                       "files": 0}
+            direction_en, direction_fr = "reinstall", "réinstallation"
+        flags = []
+        if summary["deps_changed"]:
+            flags.append(t(en="dependencies changed (installed with --no-deps; pip check must stay clean)",
+                           fr="dépendances modifiées (installé avec --no-deps ; pip check doit rester propre)"))
+        if summary["plugin_changed"]:
+            flags.append(t(en="broker plugin code changed", fr="code du plugin broker modifié"))
+        if entry["kind"] == "editable":
+            flags.append(t(en="switches from editable to a pinned install",
+                           fr="passe d'une installation éditable à une version figée"))
+        frm = updates.describe(repo, current) if current else "?"
+        to = updates.describe(repo, target)
+        what = fill(t(
+            en=(f"{{agent}} wants to {direction_en} {entry['dist']} (plugins: {', '.join(entry['plugins'])}): "
+                f"{frm} → {to}\n{summary['shortstat']}\n{summary['log']}"
+                + ("\n⚠ " + "\n⚠ ".join(flags) if flags else "")),
+            fr=(f"{{agent}} veut une {direction_fr} de {entry['dist']} (plugins : {', '.join(entry['plugins'])}) : "
+                f"{frm} → {to}\n{summary['shortstat']}\n{summary['log']}"
+                + ("\n⚠ " + "\n⚠ ".join(flags) if flags else "")),
+        ))
+        payload = {
+            "dist": entry["dist"], "repo": entry["repo"], "target": target,
+            "from_kind": entry["kind"], "from_commit": current,
+            "from_url": entry.get("url") or "",
+        }
+        try:
+            rid = approvals.request("extension-update", payload,
+                                    f"{direction_en} {entry['dist']} to {to}", core.cap(what, 3500))
+        except approvals.ApprovalError as exc:
+            return f"Error: {exc}"
+        return approvals.sent_note("extension-update", rid, "extension_update_apply",
+                                   f"{direction_en} {entry['dist']}")
+
+    @broker.tool(trust="trusted", effect="admin")
+    def extension_update_apply(request_id: str, code: str) -> str:
+        """Install an approved plugin update with {owner}'s one-time code.
+
+        Checks nothing changed since the request, installs the approved commit
+        pinned (pip --no-deps), then verifies pip check and that the broker
+        still starts; on any failure the previous install is restored. When the
+        list of tools is unchanged and auto_restart is on, the gateway restarts;
+        otherwise {owner} reviews the new tools and restarts it.
+        """
+        try:
+            p = approvals.check("extension-update", request_id, code)
+        except approvals.ApprovalError as exc:
+            return f"Refused: {exc}"
+        python = sys.executable
+        with core.write_lock():
+            entry, why = _updatable(p["dist"])
+            if entry is None:
+                return why
+            if (entry["kind"], entry.get("commit") or "", entry.get("url") or "") != (
+                    p["from_kind"], p["from_commit"], p["from_url"]):
+                return (f"Refused: {p['dist']} changed since the approval was requested "
+                        f"(now {entry['kind']} at {(entry.get('commit') or '?')[:12]}); request again.")
+            ok, before_tools = _run_list_tools(settings.config_path)
+            if not ok:
+                return f"Refused: the broker does not start even before the update: {core.cap(before_tools, 500)}"
+            pip_before = updates.pip_check(python)
+
+            def restore() -> str:
+                if p["from_kind"] == "editable":
+                    rc, out = updates.pip_install(python, p["dist"], p["repo"], None, editable=True)
+                elif p["from_kind"] == "vcs" and p["from_commit"]:
+                    rc, out = updates.pip_install(python, p["dist"], p["repo"], p["from_commit"])
+                else:
+                    return "previous install could not be restored automatically (unknown kind)"
+                return "previous install restored" if rc == 0 else f"RESTORE FAILED: {core.cap(out, 400)}"
+
+            rc, out = updates.pip_install(python, p["dist"], p["repo"], p["target"])
+            if rc != 0:
+                return f"Error: pip install failed: {core.cap(out, 600)}; {restore()}."
+            new_problems = sorted(updates.pip_check(python) - pip_before)
+            if new_problems:
+                return (f"Error: pip check got worse ({core.cap('; '.join(new_problems), 400)}); "
+                        f"{restore()}. Install the missing dependencies on the host, then request again.")
+            ok, after_tools = _run_list_tools(settings.config_path)
+            if not ok:
+                return f"Error: the broker no longer starts with the update ({core.cap(after_tools, 500)}); {restore()}."
+
+        repo = Path(p["repo"])
+        label = f"{p['dist']} {updates.describe(repo, p['target'])}"
+        try:
+            before_set = json.loads(before_tools)["tools"]
+            after_set = json.loads(after_tools)["tools"]
+        except (ValueError, KeyError):
+            before_set = after_set = None
+        if before_set is not None and before_set != after_set:
+            added = sorted(set(after_set) - set(before_set))
+            removed = sorted(set(before_set) - set(after_set))
+            changed = sorted(k for k in set(after_set) & set(before_set) if after_set[k] != before_set[k])
+            return (f"Installed {label}. The tool list changed (added: {added or 'none'}; removed: "
+                    f"{removed or 'none'}; changed: {changed or 'none'}). Not restarted: {{owner}} should "
+                    f"check policy.toml for new tools (they get the defaults of their effect), then "
+                    f"restart with gateway_restart.").replace("{owner}", settings.owner)
+        if auto_restart and _systemd_user_available():
+            from hostbroker.plugins import gateway
+
+            return f"Installed {label}. " + gateway.schedule_restart(f"plugin update {label}")
+        return f"Installed {label}. Restart the gateway to load it."
+
+    broker.approval_kind("extension-update", "extension_update_apply")

@@ -230,3 +230,19 @@ Chaque phase ci-dessous apporte de la valeur indépendamment et reste testable h
 3. **Plugins exclus de la configuration via chat :** liste codée en dur `NON_MANAGED_PLUGINS = frozenset({"root", "extensions", "codetask"})` — configuration manuelle dans `config.toml` obligatoire.
 4. **Rôle de `local_plugins` :** listés dans `extensions_catalog` en lecture seule (`source="local"`, `configurable=False`) pour donner à l'agent une vue complète des extensions actives sans jamais lui permettre d'y toucher.
 5. **Pas de `policy.d/` ni de `pip install` depuis le broker :** les défauts `[defaults.<effect>]` de `policy.toml` suffisent et évitent tout affaiblissement de politique ; l'installation d'extras reste une commande affichée à l'utilisateur pour exécution sur l'hôte.
+
+---
+
+## 8. Amendement (2026-12-18) : mises à jour des plugins par entry_points
+
+La règle « pas de `pip install` depuis le broker » reste vraie pour les extras et
+les paquets arbitraires. Une seule exception, bornée : mettre à jour une
+distribution qui fournit déjà un entry point `hostbroker.plugins`, depuis son
+dépôt git local, vers un commit publié sur son `origin`
+(`extension_update_request` / `extension_update_apply`, `effect="admin"`,
+approbation Telegram). Le paquet est installé figé, non éditable, avec
+`--no-deps` (rien n'est résolu par nom sur un index), `pip check` ne doit pas se
+dégrader, le broker doit encore démarrer, sinon l'installation précédente est
+restaurée. Le cœur et les distributions fournissant `root`, `codetask` ou
+`extensions` restent hors de portée. Détails : README, « Updating entry-point
+plugins », et `hostbroker/updates.py`.
