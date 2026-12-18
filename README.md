@@ -6,7 +6,7 @@ With `tools.exec.sandbox: "bwrap"` and `restrictToWorkspace: true`, nanobot's sh
 
 This server runs outside the sandbox. The nanobot gateway starts it as a stdio MCP server. It exposes a fixed set of tools, each with a narrow contract, and it asks you on Telegram before any action that leaves the machine or changes something others see.
 
-It is an independent project, not part of nanobot. Linux only. Version 0.1: the plugin interface may still change.
+It is an independent project, not part of nanobot. Linux only. Version 0.2: the plugin interface may still change.
 
 ## How it keeps the agent in its lane
 
@@ -19,43 +19,30 @@ It is an independent project, not part of nanobot. Linux only. Version 0.1: the 
 
 ## Install
 
-Before you start:
-
-- **nanobot with a sandboxed shell**: `tools.exec.sandbox: "bwrap"` and `restrictToWorkspace: true` in `~/.nanobot/config.json`. Without the sandbox the agent can already reach the host, and this server adds nothing.
-- **nanobot's Telegram channel**, paired with you. Approval codes come from that bot: the broker reads its token from `env_file` (`TELEGRAM_BOT_TOKEN`) and defaults to your approved chat (see [Configuration](#configuration)). Telegram is required: it is the only approval channel implemented today. Approval messages go through a single send function, so other nanobot channels (Signal, Matrix, Discord…) can be added later, but none is yet.
-- Only for the plugins you enable: Google tokens for mail and calendar ([Google tokens](#google-tokens)), [agent-sudo](https://github.com/citizenu03bb/agent-sudo) for `root_request`, and the commands a plugin lists (`catt`, `adb`, `rclone`…).
-
-Into the Python environment nanobot runs in:
+On the machine that runs nanobot, with nanobot already set up and paired with you on Telegram:
 
 ```bash
 ~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker
+~/.nanobot/venv/bin/python -m hostbroker setup
 ```
 
-Copy `examples/config.toml` (and `examples/plugins/` if you want local plugins) somewhere outside the agent's workspace, and edit it — or bootstrap a minimal skeleton with `init`:
+`setup` asks nothing itself. It does, in order, and shows each step:
 
-```bash
-~/.nanobot/venv/bin/python -m hostbroker init --dir ~/hostbroker
-```
+1. **system**: checks that `bwrap` is installed and can start a sandbox. If it is missing, `setup` shows the install command (`sudo apt-get install -y bubblewrap`, or the dnf, pacman or zypper one) and runs it: sudo asks for your password. If `bwrap` is installed but blocked (AppArmor's restriction on user namespaces), it stops and says how to fix it.
+2. **config**: creates `~/hostbroker/config.toml`, `policy.toml` and `conf.d/`. An existing config is never overwritten.
+3. **turn patch**: installs the [turn-context patch](#installing-the-turn-context-patch) when nanobot-ai is the tested version, and enables `turn_file`. Otherwise the policy works with one global taint window.
+4. **nanobot**: in `~/.nanobot/config.json`, turns on the sandbox (`tools.exec.sandbox: "bwrap"`, `restrictToWorkspace: true`) and adds the MCP entry with a `toolTimeout` of 660 s. It copies the file to `config.json.bak-<time>` first, writes atomically and keeps every other key. An entry of yours that starts the broker through your own launcher is left as it is.
+5. **telegram**: if the broker can't find the bot token, copies the token of nanobot's own bot into `~/hostbroker/telegram.env` (mode 600). Approval codes come from that bot, to your approved chat.
+6. **plugins**: with `--plugins root,file_send,…`, enables those plugins (see [Built-in plugins](#built-in-plugins)). Without it, only `extensions` is on, and you can choose the rest later by asking your bot "show me the extensions": every change then waits for your approval code.
+7. **google**: only if you asked for `gmail`, `gmail_drafts` or `calendar`. See [Google tokens](#google-tokens).
+8. **restart**: restarts the gateway's systemd user unit, if there is one.
+9. **doctor**: the checks below, with the command that fixes each problem.
 
-Check what nanobot will see:
+Each step can be run again: run `setup` again after fixing what it reported, or after upgrading nanobot-ai (to reapply the patch). `--dry-run` shows what would change, including the diff of nanobot's config, and writes nothing. Other options: `--dir`, `--nanobot-dir`, `--owner`, `--agent`, `--language en|fr`, `--no-system` (never run sudo), `--no-turn-patch`, `--no-restart`, `--google-client FILE`.
 
-```bash
-~/.nanobot/venv/bin/python -m hostbroker --config ~/hostbroker/config.toml --list-tools
-```
+Telegram is required: it is the only approval channel implemented today. Approval messages go through a single send function, so other nanobot channels (Signal, Matrix, Discord…) can be added later, but none is yet.
 
-Then add the server to nanobot's config (`~/.nanobot/config.json`, under `tools.mcpServers`) and restart the gateway:
-
-```json
-"host": {"command": "/home/you/.nanobot/venv/bin/python",
-         "args": ["-m", "hostbroker", "--config", "/home/you/hostbroker/config.toml"],
-         "toolTimeout": 660}
-```
-
-`toolTimeout` must exceed 630 seconds if you enable `root_request`, which waits up to 5 minutes for your answer and then for the command.
-
-Optional: to judge each tool call by its own turn (cron or chat, per-session taint), install the [turn-context patch](#installing-the-turn-context-patch).
-
-Finally, check the whole setup:
+### Check the setup
 
 ```bash
 ~/.nanobot/venv/bin/python -m hostbroker doctor --config ~/hostbroker/config.toml
@@ -64,6 +51,18 @@ Finally, check the whole setup:
 `doctor` checks the sandbox (`bwrap` installed and able to start), nanobot's config (sandbox, workspace restriction, the MCP entry, `toolTimeout`, approval buttons), Telegram (env file, token, chat, and the bot answering), the turn-context patch when `turn_file` is set, each loaded plugin's prerequisites, and that Google tokens still refresh. Each problem comes with the command that fixes it. It never prints a token or a full chat id. `--offline` skips the Telegram and Google network calls, `--json` prints machine-readable output, and `--nanobot-dir` points to nanobot's folder if it isn't `~/.nanobot`. Exit code: 0 all good, 1 a failure, 2 warnings only.
 
 The agent can run the same checks through the read-only tool `broker_doctor`, which lists only warnings and failures.
+
+### Manual install
+
+To wire everything yourself instead: copy `examples/config.toml` (and `examples/plugins/` if you want local plugins) somewhere outside the agent's workspace and edit it, or bootstrap a skeleton with `~/.nanobot/venv/bin/python -m hostbroker init --dir ~/hostbroker`. Then set `tools.exec.sandbox: "bwrap"` and `tools.restrictToWorkspace: true` in `~/.nanobot/config.json`, add the server under `tools.mcpServers`, and restart the gateway:
+
+```json
+"host": {"command": "/home/you/.nanobot/venv/bin/python",
+         "args": ["-m", "hostbroker", "--config", "/home/you/hostbroker/config.toml"],
+         "toolTimeout": 660}
+```
+
+`toolTimeout` must exceed 630 seconds if you enable `root_request`, which waits up to 5 minutes for your answer and then for the command. `--list-tools` (`python -m hostbroker --config … --list-tools`) shows what nanobot will see; `doctor` checks the rest.
 
 ## Configuration
 
@@ -150,7 +149,13 @@ When a loaded plugin declares an approval kind, the core adds `approval_pending`
 
 ### Google tokens
 
-Create an OAuth client of type "Desktop app" in a Google Cloud project with the Gmail API (and the Calendar API for `calendar`) enabled. Save its JSON as `gmail-client.json` in the config folder, or enter its ID and secret with `--setup-client`. Then, from a desktop session:
+Only for `gmail`, `gmail_drafts` and `calendar`; nothing else needs a Google account. You need your own OAuth client of type "Desktop app": [docs/google-client.md](docs/google-client.md) walks through creating it. Then:
+
+```bash
+~/.nanobot/venv/bin/python -m hostbroker setup --plugins gmail,calendar --google-client ~/Downloads/client_secret_XXXX.json
+```
+
+`setup` saves the client as `gmail-client.json` in the broker's config folder and opens the browser once per token. Without `--google-client` and with no client saved yet, it stops at this step and points to the guide; run it again when you have the file. The tokens can also be renewed or created on their own:
 
 ```bash
 python -m hostbroker.google.auth --config config.toml          # read-only Gmail token
@@ -158,7 +163,7 @@ python -m hostbroker.google.auth --config config.toml --write  # drafts + calend
 python -m hostbroker.google.auth --config config.toml --all    # both
 ```
 
-Each token is refused if Google grants any scope beyond its own. While the OAuth app stays in Google's "Testing" mode, refresh tokens expire after 7 days, so rerun `--all` weekly.
+Each token is refused if Google grants any scope beyond its own. While the OAuth app stays in Google's "Testing" mode, refresh tokens expire after 7 days: `doctor` warns a day before, and `--all` renews both.
 
 ### TV
 

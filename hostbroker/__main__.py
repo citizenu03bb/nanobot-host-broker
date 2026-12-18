@@ -1,11 +1,13 @@
 """python -m hostbroker --config FILE [--list-tools]
 python -m hostbroker init --dir DIR [--owner NAME] [--agent NAME] [--language en|fr] [--force]
 python -m hostbroker doctor --config FILE [--json] [--offline] [--nanobot-dir DIR]
+python -m hostbroker setup [--dir DIR] [--plugins a,b] [--dry-run] [...]
 
 Serves the MCP tools over stdio (how the nanobot gateway starts it), with
 --list-tools prints them as JSON (name, description, input schema) and exits,
 with `init` bootstraps a minimal configuration directory, or with `doctor`
-checks that the broker can work (hostbroker/doctor.py).
+checks that the broker can work (hostbroker/doctor.py), or with `setup`
+installs and wires everything in one command (hostbroker/setup_cmd.py).
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
     if args_list and args_list[0] == "init":
         from hostbroker.init_cmd import run_init
         return run_init(args_list[1:])
+    if args_list and args_list[0] == "setup":
+        from hostbroker.setup_cmd import main as setup_main
+        return setup_main(args_list[1:])
     if args_list and args_list[0] == "doctor":
         from hostbroker.doctor import main as doctor_main
         return doctor_main(args_list[1:])

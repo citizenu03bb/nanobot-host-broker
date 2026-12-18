@@ -6,4 +6,4 @@ server, and exposes a fixed set of tools. Tools come from plugins: built-in
 ones in hostbroker.plugins and local ones from folders named in the config.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

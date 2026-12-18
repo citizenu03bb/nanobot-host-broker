@@ -1,6 +1,6 @@
 # Plan : installation en une commande et `doctor`
 
-- **Statut :** phase 1 (`doctor`) implémentée le 2026-12-18 ; phases 2 à 4 à faire
+- **Statut :** phases 1 à 3 implémentées le 2026-12-18, phase 4 sauf le tag `v0.2.0` (attend l'accord du propriétaire)
 - **Date :** 2026-12-18
 - **Origine :** revue externe du 2026-12-18 (« pas clé en main », prérequis absents de l'Install)
 
@@ -51,7 +51,9 @@ En premier, parce que `setup` se termine en l'appelant, et parce que c'est le pr
 
 **Tests** (hermétiques, comme les autres) : un dossier nanobot factice avec des variantes de `config.json`, Telegram simulé, un paquet nanobot factice patché ou non (fixtures de `test_turn_patch.py`), des tokens Google factices expirés ou avec des scopes en trop, un `bwrap` factice qui réussit ou échoue.
 
-## Phase 2 : `setup`
+## Phase 2 : `setup` (fait)
+
+Implémenté dans `hostbroker/setup_cmd.py`, testé dans `tests/test_setup.py` et de bout en bout dans un `HOME` jetable (copie du paquet nanobot, faux token, `--no-restart`). Écarts avec ce qui suit : une étape **telegram** copie le token du bot de nanobot dans `<dir>/telegram.env` (0600) quand le broker ne le trouve pas ; une entrée MCP existante qui passe par un lanceur maison est laissée telle quelle ; les plugins avec un schéma `META` gérable vont dans `conf.d/`, les autres (`root`, `codetask`, plugins sans `META`) dans `[broker] plugins` ; un plugin qui empêche le broker de démarrer est retiré aussitôt. L'essai de bout en bout a révélé que la `policy.toml` d'`init` empêchait `calendar` de démarrer (`confirm` par défaut sur un outil sortant sans étape d'approbation propre) : corrigé en donnant aux quatre outils sortants déjà gardés par un code Telegram les règles d'`examples/policy.toml`.
 
 ```bash
 ~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker && ~/.nanobot/venv/bin/python -m hostbroker setup
@@ -80,7 +82,9 @@ Avec des plugins choisis d'avance : `… setup --plugins root,file_send`. Les pl
 
 **Tests** : fusion de `config.json` (fichier absent, entrée `host` déjà présente, clés inconnues gardées, sauvegarde créée), idempotence (deux `setup` de suite produisent le même résultat), version de nanobot inattendue, `--dry-run` qui n'écrit rien et ne lance pas sudo, gestionnaire de paquets introuvable.
 
-## Phase 3 : Google pendant `setup`, pour qui l'a choisi
+## Phase 3 : Google pendant `setup`, pour qui l'a choisi (fait)
+
+Le consentement réel dans un navigateur n'a pas été testé de bout en bout (il demande le propriétaire) ; `auth.consent` est appelé tel quel, une fois par token manquant.
 
 Cette phase ne concerne que l'utilisateur qui a demandé un plugin Google. Sans cela, `setup` ne mentionne Google nulle part, et `doctor` ne vérifie rien de Google.
 
@@ -93,7 +97,9 @@ L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.
 
 **Plus tard, en option :** un renouvellement depuis Telegram, pour ne pas avoir à revenir devant l'ordinateur chaque semaine. Le broker enverrait lui-même le lien d'autorisation sur Telegram, l'utilisateur recollerait l'adresse de la page finale, et le broker vérifierait `state` puis échangerait le code grâce au vérificateur PKCE et au secret client, que l'agent ne voit jamais. Ce n'est pas nécessaire pour l'installation.
 
-## Phase 4 : documentation et version
+## Phase 4 : documentation et version (fait, sauf le tag)
+
+Section Install réécrite autour de `setup`, guide `docs/google-client.md`, version `0.2.0`. Le tag `v0.2.0` et le passage du README à une installation par tag attendent l'accord du propriétaire.
 
 - Réécrire la section Install autour de `setup` : une commande, ce qu'elle va demander (sudo), puis `doctor`. Les plugins Google ont leur propre sous-section, présentée comme une option. La voie manuelle (`init`, édition à la main) passe dans une sous-section.
 - Écrire `docs/google-client.md`.
