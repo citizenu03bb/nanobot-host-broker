@@ -1,6 +1,6 @@
 """One-time approval codes sent to the owner on Telegram, shared by every gated tool.
 
-request() stores a pending request (the code only as a salted hash) and sends
+request() stores a pending request (the code only as an HMAC) and sends
 the owner the code together with its request_id and the exact reply to type,
 so a code pasted into any chat with the agent can be matched to its request
 even when the request came from another session. The reply is shown as code
@@ -10,6 +10,11 @@ message, so Approve sends the exact reply and Refuse sends
 "refuse <kind> <request_id>". pending() lists open requests (never the code);
 check() validates a code once and returns the stored payload; cancel() drops
 a request the owner refused.
+
+The HMAC key lives only in this process's memory: whoever can read
+approvals.json (a sandboxed task, a backup) cannot recover a 6-digit code by
+trying all million of them. A broker restart therefore drops pending requests;
+the owner asks again.
 """
 
 from __future__ import annotations
@@ -41,13 +46,20 @@ def _file() -> Path:
     return settings.state_dir / "approvals.json"
 
 
+_KEY = secrets.token_bytes(32)
+# Marks the requests this process can check. Random, not derived from the key.
+_KEY_ID = secrets.token_hex(8)
+
+
 def _load() -> dict:
+    """Live requests made by this broker process; older ones cannot be checked."""
     data = core.read_json(_file(), {})
-    return {k: v for k, v in data.items() if v.get("expires", 0) > time.time()}
+    return {k: v for k, v in data.items()
+            if v.get("expires", 0) > time.time() and v.get("key") == _KEY_ID}
 
 
 def _hash(salt: str, code: str) -> str:
-    return hashlib.sha256(f"{salt}:{code}".encode()).hexdigest()
+    return hmac.new(_KEY, f"{salt}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
 def _serialized(fn):
@@ -76,7 +88,7 @@ def request(kind: str, payload: dict, summary: str, what: str, send=None) -> str
     salt = secrets.token_hex(8)
     data = _load()
     data[rid] = {"kind": kind, "payload": payload, "summary": summary[:300],
-                 "salt": salt, "hash": _hash(salt, code), "created": time.time(),
+                 "salt": salt, "hash": _hash(salt, code), "key": _KEY_ID, "created": time.time(),
                  "expires": time.time() + TTL_S, "attempts": 0}
     core.write_json(_file(), data)
     active_taint = taint.active()

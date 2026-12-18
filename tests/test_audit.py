@@ -130,6 +130,18 @@ class Calls(AuditCase):
 
 
 class Approvals(AuditCase):
+    def test_stored_hash_needs_the_in_memory_key(self):
+        import hashlib
+        from unittest.mock import patch
+        rid = approvals.request("code", {"x": 1}, "run the thing", "what")
+        stored = core.read_json(settings.state_dir / "approvals.json", {})[rid]
+        self.assertNotIn(stored["hash"], {hashlib.sha256(f"{stored['salt']}:{g:06d}".encode()).hexdigest()
+                                          for g in range(10**6)})
+        with patch.object(approvals, "_KEY_ID", "restarted"):
+            self.assertNotIn(rid, approvals.pending())
+            with self.assertRaisesRegex(approvals.ApprovalError, "unknown or expired"):
+                approvals.check("code", rid, "000000")
+
     def test_lifecycle_events_never_hold_the_code(self):
         rid = approvals.request("code", {"x": 1}, "run the thing", "what")
         with self.assertRaises(approvals.ApprovalError):
