@@ -106,7 +106,7 @@ L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.
 
 ## Annexe : la file d'envoi de nanobot comme canal d'approbation
 
-Lu dans `nanobot-ai` 0.5.1 (build `2e1abce`), `nanobot/channels/outbox.py` et `channels/manager.py`. Rien n'a encore été testé en conditions réelles.
+Lu dans `nanobot-ai` 0.5.1 (build `2e1abce`), `nanobot/channels/outbox.py` et `channels/manager.py`, puis testé sur Telegram le 2026-12-18 (résultat en fin d'annexe).
 
 **Fonctionnement**
 
@@ -127,4 +127,12 @@ Lu dans `nanobot-ai` 0.5.1 (build `2e1abce`), `nanobot/channels/outbox.py` et `c
 3. **File bloquée.** `claim` attend que les messages plus anciens vers la même conversation soient partis : un message coincé retarde les approbations.
 4. **Écho par canal.** La file ne change rien à la question de fond : sur Matrix, Signal ou Discord, l'adaptateur pourrait renvoyer à nanobot le message envoyé, et l'agent verrait le code. Il faut toujours une vérification par canal ; la file supprime seulement le code d'envoi propre à chaque canal.
 
-**Test qui tranche** (à faire avec l'accord du propriétaire, puisqu'il envoie un vrai message) : insérer une ligne vers la conversation Telegram du propriétaire, vérifier qu'elle arrive en moins de 30 s, que le journal du gateway montre `status=sent`, et que le message n'apparaît pas dans l'historique de la session. Le même test sur un deuxième canal (Matrix ou Signal) vérifierait l'écho.
+**Test qui tranche** : insérer une ligne vers la conversation Telegram du propriétaire, vérifier qu'elle arrive en moins de 30 s, que le journal du gateway montre `status=sent`, et que le message n'apparaît pas dans l'historique de la session. Le même test sur un deuxième canal (Matrix ou Signal) vérifierait l'écho.
+
+**Résultat sur Telegram (2026-12-18).** Une ligne écrite depuis un processus séparé avec les classes de nanobot (`DeliveryOutbox.record`, `session_generation=null`, `run_id` libre) :
+
+- envoyée par le gateway en service 12 s après l'insertion, `status=sent` dans la base et dans le journal du gateway ;
+- texte effacé de la base après l'envoi ;
+- absente de l'historique : la révision et le nombre de messages des sessions Telegram n'ont pas bougé, et le marqueur du test ne se trouve ni dans `sessions.sqlite3` (`messages`, `history_entries`, `pending_inputs`, `checkpoints`, WAL compris) ni dans le workspace.
+
+Sur Telegram, la file est donc un canal d'approbation valable : l'agent ne voit pas le message. Reste à faire le même test sur un canal qui pourrait renvoyer ses propres envois (Matrix ou Signal) avant d'ouvrir les approbations à d'autres canaux.
