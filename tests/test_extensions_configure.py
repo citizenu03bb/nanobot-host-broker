@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from hostbroker import core, policy  # noqa: E402
+from hostbroker import approvals, core, policy  # noqa: E402
 from hostbroker.loader import build  # noqa: E402
 from hostbroker.plugins import extensions as ext_plugin  # noqa: E402
 from hostbroker.plugins.extensions import dump_extension_toml  # noqa: E402
@@ -225,6 +225,21 @@ class ExtensionConfigureTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
         self.assertIn('timezone = "Europe/Paris"', backups[0].read_text(encoding="utf-8"))
+
+    def test_long_diff_is_attached_in_full(self):
+        broker = build(self._config())
+        docs: list[tuple[str, bytes]] = []
+        with mock.patch.object(approvals, "INLINE_TEXT_MAX", 10), \
+                mock.patch.object(core, "telegram_send_document",
+                                  side_effect=lambda path, **kw: docs.append((kw["filename"], kw["data"]))):
+            out = _call(broker, "extension_configure_request", name="calendar", enabled=True,
+                        options={"timezone": "Europe/Paris"})
+        self.assertIn("request_id=", out)
+        self.assertEqual(len(docs), 1)
+        name, data = docs[0]
+        self.assertRegex(name, r"^conf-calendar-[0-9a-f]{8}\.txt$")
+        self.assertIn('timezone = "Europe/Paris"', data.decode())
+        self.assertIn(name, self.sent[-1])
 
     def test_toctou_sha256_mismatch_refuses_write(self):
         cfg = self._config()

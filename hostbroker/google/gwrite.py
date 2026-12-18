@@ -103,6 +103,41 @@ def _addresses(value: str) -> list[str]:
     return out
 
 
+def _reply_headers(reply_to_message_id: str) -> tuple[dict, dict]:
+    """The original message and its lowercased headers, for a reply."""
+    rid = reply_to_message_id.strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{8,32}", rid):
+        raise GWriteError("reply_to_message_id must be an id from gmail_search")
+    try:
+        orig = gmail._get(f"messages/{rid}", [
+            ("format", "metadata"), ("metadataHeaders", "Message-ID"),
+            ("metadataHeaders", "References"), ("metadataHeaders", "Subject"),
+            ("metadataHeaders", "From"), ("metadataHeaders", "Reply-To")])
+    except gmail.GmailError as exc:
+        raise GWriteError(f"cannot read the message to reply to: {exc}") from exc
+    return orig, gmail._headers(orig.get("payload", {}))
+
+
+def _reply_defaults(h: dict, to: str, subject: str) -> tuple[str, str]:
+    to = to or h.get("reply-to") or h.get("from", "")
+    if not subject.strip():
+        subj = h.get("subject", "")
+        subject = subj if subj.lower().startswith("re:") else f"Re: {subj}"
+    return to, subject
+
+
+def resolve_reply(reply_to_message_id: str, to: str, subject: str) -> tuple[str, str]:
+    """The recipient and subject a reply draft will get, resolved now.
+
+    An approval must show the address the draft goes to, not "reply to <id>":
+    the original's Reply-To is chosen by its sender.
+    """
+    if to.strip() and subject.strip():
+        return to, subject
+    _, h = _reply_headers(reply_to_message_id)
+    return _reply_defaults(h, to, subject)
+
+
 def draft_create(to: str, subject: str, body: str, reply_to_message_id: str = "", cc: str = "") -> str:
     if not body.strip():
         raise GWriteError("empty body")
@@ -111,24 +146,12 @@ def draft_create(to: str, subject: str, body: str, reply_to_message_id: str = ""
     msg = EmailMessage()
     thread_id = None
     if reply_to_message_id.strip():
-        if not re.fullmatch(r"[0-9a-fA-F]{8,32}", reply_to_message_id.strip()):
-            raise GWriteError("reply_to_message_id must be an id from gmail_search")
-        try:
-            orig = gmail._get(f"messages/{reply_to_message_id.strip()}", [
-                ("format", "metadata"), ("metadataHeaders", "Message-ID"),
-                ("metadataHeaders", "References"), ("metadataHeaders", "Subject"),
-                ("metadataHeaders", "From"), ("metadataHeaders", "Reply-To")])
-        except gmail.GmailError as exc:
-            raise GWriteError(f"cannot read the message to reply to: {exc}") from exc
-        h = gmail._headers(orig.get("payload", {}))
+        orig, h = _reply_headers(reply_to_message_id)
         thread_id = orig.get("threadId")
         if h.get("message-id"):
             msg["In-Reply-To"] = h["message-id"]
             msg["References"] = (h.get("references", "") + " " + h["message-id"]).strip()
-        to = to or h.get("reply-to") or h.get("from", "")
-        if not subject.strip():
-            subj = h.get("subject", "")
-            subject = subj if subj.lower().startswith("re:") else f"Re: {subj}"
+        to, subject = _reply_defaults(h, to, subject)
     recipients = _addresses(to)
     if not recipients:
         raise GWriteError("no recipient")
@@ -214,6 +237,9 @@ def event_request(title: str, start: str, end: str, location: str, description: 
                 + title + t(en="\nWhen: ", fr="\nQuand : ") + when
                 + (t(en="\nWhere: ", fr="\nLieu : ") + location.strip() if location.strip() else "")
                 + t(en="\n(no invitees, nobody is notified)", fr="\n(aucun invité, personne n'est prévenu)"))
+        if description.strip():
+            what += "\n" + "\n".join(approvals.show_text(
+                t(en="Description", fr="Description"), description.strip(), "event"))
         rid = approvals.request("agenda", {"event": event}, f"{title} ({when})", what)
     except approvals.ApprovalError as exc:
         raise GWriteError(str(exc)) from exc

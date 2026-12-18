@@ -27,6 +27,10 @@ from hostbroker.core import fill, settings, t
 
 TTL_S = 2 * 3600
 MAX_ATTEMPTS = 3
+# Telegram caps a message at 4096 UTF-16 units: a longer text is attached.
+INLINE_TEXT_MAX = 2500
+EXCERPT_CHARS = 1000
+RULE = "────────"
 
 
 class ApprovalError(ValueError):
@@ -117,6 +121,32 @@ def sent_note(kind: str, rid: str, tool: str, action: str) -> str:
                 f"as the message \"{kind} {rid} <code>\"{via}: then call {tool} with that "
                 f"request_id and code. \"refuse {kind} {rid}\" or a no means: call approval_refuse "
                 f"and stop. Never {action} without the code, and never guess one.")
+
+
+def show_text(label: str, text: str, stem: str) -> list[str]:
+    """Lines that show `text` in an approval message, so the owner approves what runs.
+
+    label: already in the owner's language (core.t). Up to INLINE_TEXT_MAX
+    UTF-16 units the text is shown in full. A longer text is first sent as the
+    document <stem>-<sha8>.txt, and the lines show an excerpt and name that file.
+    Raises ApprovalError if the document cannot be sent: no request should be
+    created for a text the owner could not read.
+    """
+    if core.utf16_len(text) <= INLINE_TEXT_MAX:
+        return ["", f"{label} :" if settings.language == "fr" else f"{label}:", RULE, text, RULE]
+    fp = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    name = f"{stem}-{fp}.txt"
+    try:
+        core.telegram_send_document(
+            Path(name), filename=name, data=text.encode("utf-8"),
+            caption=t(en=f"Full text for the approval request ({fp})",
+                      fr=f"Texte complet pour la demande d'approbation ({fp})"))
+    except Exception as exc:  # noqa: BLE001 - never ask approval for a text not shown
+        raise ApprovalError(f"could not send the full text: {exc}") from exc
+    return ["", t(en=f"{label} ({len(text)} characters, start below): full text in {name}, sent just before.",
+                  fr=f"{label} ({len(text)} caractères, début ci-dessous) : texte complet dans {name}, "
+                     "envoyé juste avant."),
+            RULE, text[:EXCERPT_CHARS] + " […]", RULE]
 
 
 def pending(kind: str = "") -> str:

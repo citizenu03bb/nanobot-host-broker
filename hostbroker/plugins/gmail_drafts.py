@@ -6,48 +6,17 @@ When the rolling taint window is active (recent untrusted external read) and
 require_approval_when_tainted is enabled (default: true), gmail_draft_create
 steps up to Telegram one-time-code approval (confirmed via gmail_draft_confirm).
 The approval message shows the body the draft will hold, so the owner approves
-the text and not only its recipients: in full up to INLINE_BODY_MAX, otherwise
-as an excerpt, with the full text sent just before as a .txt document.
+the text and not only its recipients (approvals.show_text), and a reply shows the
+address it resolves to, since the original's Reply-To is chosen by its sender.
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
-from pathlib import Path
 
-from hostbroker import approvals, core, taint
+from hostbroker import approvals, taint
 from hostbroker.core import fill, t
 from hostbroker.google import gmail, gwrite
-
-# Telegram caps a message at 4096 UTF-16 units; keep room for the header,
-# the taint warning and the reply line.
-INLINE_BODY_MAX = 2500
-EXCERPT_CHARS = 1000
-RULE = "────────"
-
-
-def _body_lines(body: str) -> list[str]:
-    """The lines that show the draft body in the approval message.
-
-    A long body goes out first as a document named after its SHA-256 prefix,
-    and the message names the same prefix so the owner can match the two.
-    """
-    if core.utf16_len(body) <= INLINE_BODY_MAX:
-        return ["", t(en="Text:", fr="Texte :"), RULE, body, RULE]
-    fp = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
-    name = f"draft-{fp}.txt"
-    try:
-        core.telegram_send_document(
-            Path(name), filename=name, data=body.encode("utf-8"),
-            caption=t(en=f"Full text of the draft awaiting approval ({fp})",
-                      fr=f"Texte complet du brouillon en attente d'approbation ({fp})"))
-    except Exception as exc:  # noqa: BLE001 - no approval without the full text shown
-        raise approvals.ApprovalError(f"could not send the draft text: {exc}") from exc
-    return ["", t(en=f"Text ({len(body)} characters, start below): full text in {name}, sent just before.",
-                  fr=f"Texte ({len(body)} caractères, début ci-dessous) : texte complet dans {name}, "
-                     "envoyé juste avant."),
-            RULE, body[:EXCERPT_CHARS] + " […]", RULE]
 
 
 def _request_draft_approval(to: str, subject: str, body: str,
@@ -59,11 +28,13 @@ def _request_draft_approval(to: str, subject: str, body: str,
     reply_id = reply_to_message_id.strip()
     if reply_id and not re.fullmatch(r"[0-9a-fA-F]{8,32}", reply_id):
         raise gwrite.GWriteError("reply_to_message_id must be an id from gmail_search")
+    if reply_id:
+        to, subject = gwrite.resolve_reply(reply_id, to, subject)
     to_addrs = gwrite._addresses(to) if to.strip() else []
-    if not to_addrs and not reply_id:
+    if not to_addrs:
         raise gwrite.GWriteError("no recipient")
     cc_addrs = gwrite._addresses(cc) if cc.strip() else []
-    to_display = ", ".join(to_addrs) if to_addrs else f"(reply to {reply_id})"
+    to_display = ", ".join(to_addrs)
     cc_display = ", ".join(cc_addrs)
     subj_display = subject.strip() or t(en="(no subject)", fr="(sans objet)")
     lines = [
@@ -76,7 +47,7 @@ def _request_draft_approval(to: str, subject: str, body: str,
     lines.append(t(en=f"Subject: {subj_display}", fr=f"Objet : {subj_display}"))
     if reply_id:
         lines.append(t(en=f"Reply-To message: {reply_id}", fr=f"En réponse au message : {reply_id}"))
-    lines += _body_lines(body)
+    lines += approvals.show_text(t(en="Text", fr="Texte"), body, "draft")
     what = "\n".join(lines)
     summary = f"draft to {to_display}: {subj_display}"
     payload = {

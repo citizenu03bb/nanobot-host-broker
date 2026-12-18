@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from hostbroker import approvals, audit, core, taint  # noqa: E402
 from hostbroker.core import Broker, settings  # noqa: E402
-from hostbroker.google import gwrite  # noqa: E402
+from hostbroker.google import gmail, gwrite  # noqa: E402
 from hostbroker.loader import ConfigError, build, configure  # noqa: E402
 
 
@@ -384,8 +384,40 @@ class PluginAnnotationAndGmailDraftTests(TaintBase):
                 mock.patch.object(gwrite, "draft_create") as dc:
             out = call(b, "gmail_draft_create", to="alice@example.com", subject="Long", body="y" * 5000)
         dc.assert_not_called()
-        self.assertIn("could not send the draft text", out)
+        self.assertIn("could not send the full text", out)
         self.assertEqual(self.sent, [])
+
+    def test_gmail_reply_shows_resolved_recipient(self):
+        b = build(self.write_cfg('plugins = ["gmail_drafts"]\ntaint_window_s = 300\n'))
+        taint.mark("gmail_read")
+        orig = {"threadId": "t1", "payload": {"headers": [
+            {"name": "From", "value": "Bob <bob@example.com>"},
+            {"name": "Reply-To", "value": "Mallory <mallory@evil.example>"},
+            {"name": "Subject", "value": "Invoice"},
+            {"name": "Message-ID", "value": "<m1@example.com>"}]}}
+        with mock.patch.object(gmail, "_get", return_value=orig), \
+                mock.patch.object(gwrite, "draft_create", return_value="draft created (id d4)") as dc:
+            out = call(b, "gmail_draft_create", to="", subject="", body="Paid.",
+                       reply_to_message_id="abcdef1234")
+            self.assertIn("gmail_draft_confirm", out)
+            msg = self.sent[0]
+            self.assertIn("mallory@evil.example", msg)
+            self.assertIn("Re: Invoice", msg)
+            rid, code = re.search(r"draft ([0-9a-f]{8}) (\d{6})", msg).groups()
+            call(b, "gmail_draft_confirm", request_id=rid, code=code)
+        dc.assert_called_once_with("Mallory <mallory@evil.example>", "Re: Invoice", "Paid.",
+                                   "abcdef1234", "")
+
+    def test_event_request_shows_description(self):
+        with mock.patch.object(gwrite, "access_token", return_value="tok"):
+            gwrite.event_request("Dentist", "2026-12-21T10:00", "", "", "Bring the X-ray")
+            self.assertIn("Bring the X-ray", self.sent[-1])
+            docs = []
+            with mock.patch.object(core, "telegram_send_document",
+                                   side_effect=lambda path, **kw: docs.append(kw["data"])):
+                gwrite.event_request("Long", "2026-12-21T10:00", "", "", "d" * 3000 + " END")
+        self.assertEqual(docs[0].decode(), "d" * 3000 + " END")
+        self.assertNotIn(" END", self.sent[-1])
 
     def test_gmail_draft_option_disables_step_up(self):
         cfg = self.write_cfg(textwrap.dedent("""

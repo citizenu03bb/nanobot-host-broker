@@ -284,15 +284,15 @@ def register(broker, options: dict) -> None:
                 lineterm="",
             )
         )
-        diff_preview = core.cap("\n".join(diff_lines), 1500)
+        diff_text = "\n".join(diff_lines)
         verb_en = "enable/configure" if enabled else "disable"
         verb_fr = "activer/configurer" if enabled else "désactiver"
         op_en = "update" if old_sha else "create"
         op_fr = "mise à jour" if old_sha else "création"
 
-        what = fill(t(
-            en=f"{{agent}} wants to {verb_en} extension \"{clean}\" ({op_en} conf.d/{clean}.toml):\n{diff_preview}",
-            fr=f"{{agent}} veut {verb_fr} l'extension « {clean} » ({op_fr} conf.d/{clean}.toml) :\n{diff_preview}",
+        head = fill(t(
+            en=f"{{agent}} wants to {verb_en} extension \"{clean}\" ({op_en} conf.d/{clean}.toml).",
+            fr=f"{{agent}} veut {verb_fr} l'extension « {clean} » ({op_fr} conf.d/{clean}.toml).",
         ))
         payload = {
             "name": clean,
@@ -301,6 +301,7 @@ def register(broker, options: dict) -> None:
             "expected_sha256": old_sha,
         }
         try:
+            what = head + "\n".join(approvals.show_text("Diff", diff_text, f"conf-{clean}"))
             rid = approvals.request("extension", payload, f"{verb_en} extension {clean}", what)
         except approvals.ApprovalError as exc:
             return f"Error: {exc}"
