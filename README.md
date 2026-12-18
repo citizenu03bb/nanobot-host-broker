@@ -22,7 +22,7 @@ It is an independent project, not part of nanobot. Linux only. Version 0.1: the 
 Before you start:
 
 - **nanobot with a sandboxed shell**: `tools.exec.sandbox: "bwrap"` and `restrictToWorkspace: true` in `~/.nanobot/config.json`. Without the sandbox the agent can already reach the host, and this server adds nothing.
-- **nanobot's Telegram channel**, paired with you. Approval codes come from that bot: the broker reads its token from `env_file` (`TELEGRAM_BOT_TOKEN`) and defaults to your approved chat (see [Configuration](#configuration)).
+- **nanobot's Telegram channel**, paired with you. Approval codes come from that bot: the broker reads its token from `env_file` (`TELEGRAM_BOT_TOKEN`) and defaults to your approved chat (see [Configuration](#configuration)). Telegram is required: it is the only approval channel implemented today. Approval messages go through a single send function, so other nanobot channels (Signal, Matrix, Discord…) can be added later, but none is yet.
 - Only for the plugins you enable: Google tokens for mail and calendar ([Google tokens](#google-tokens)), [agent-sudo](https://github.com/citizenu03bb/agent-sudo) for `root_request`, and the commands a plugin lists (`catt`, `adb`, `rclone`…).
 
 Into the Python environment nanobot runs in:
