@@ -1,0 +1,14 @@
+[Unit]
+Description=ComfyUI server (internal loopback port 8189)
+
+[Service]
+Type=exec
+WorkingDirectory=%h/ComfyUI
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+IOSchedulingPriority=7
+OOMScoreAdjust=400
+# Optional: yield to higher-priority GPU services even if started directly outside comfyui-proxy.
+# ExecStartPre=/bin/sh -c 'for u in llm-server.service llm-proxy.service; do st=$(systemctl --user show -p ActiveState --value "$u" 2>/dev/null); case "$st" in active|activating|reloading) echo "comfyui-server: $u is $st (higher priority)" >&2; exit 1;; esac; done'
+ExecStart=%h/ComfyUI/.venv/bin/python %h/ComfyUI/main.py --listen 127.0.0.1 --port 8189 --lowvram --disable-metadata
+TimeoutStopSec=30

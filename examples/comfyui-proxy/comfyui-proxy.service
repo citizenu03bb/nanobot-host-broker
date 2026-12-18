@@ -1,0 +1,17 @@
+[Unit]
+Description=ComfyUI socket proxy (starts on demand, stops after idle timeout)
+Requires=comfyui-proxy.socket
+After=comfyui-proxy.socket
+
+[Service]
+Type=simple
+# Optional: comma-separated user units that have higher GPU priority than ComfyUI.
+# Environment=COMFYUI_HIGHER_PRIORITY_UNITS=llm-server.service,llm-proxy.service
+Environment=COMFYUI_SERVER_UNIT=comfyui-server.service
+Environment=COMFYUI_BACKEND_HOST=127.0.0.1
+Environment=COMFYUI_BACKEND_PORT=8189
+Environment=COMFYUI_IDLE_TIME=10min
+Environment=COMFYUI_STARTUP_TIMEOUT=120
+ExecStart=/usr/bin/python3 %h/.local/bin/comfyui_proxy.py
+ExecStopPost=-/usr/bin/systemctl --user stop comfyui-server.service
+TimeoutStopSec=35

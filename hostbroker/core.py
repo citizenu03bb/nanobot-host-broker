@@ -53,6 +53,8 @@ class Settings:
     policy_file: Path | None = None  # declarative tool policy (policy.toml); None: disabled
     turn_file: Path | None = None    # per-turn context JSON written by the gateway
     turn_ttl_s: int = 600            # max age of an active turn in seconds
+    config_path: Path | None = None  # resolved path of the loaded broker TOML config
+    server_name: str = "host"        # MCP server name from [broker] name
 
 
 settings = Settings()
@@ -99,6 +101,22 @@ def run(argv: list[str], *, timeout: int, stdin: str | None = None,
         return 124, "", f"timed out after {timeout}s"
     except OSError as exc:
         return 127, "", str(exc)
+
+
+def session_env() -> dict[str, str]:
+    """The broker's environment plus the user's systemd/D-Bus session bus.
+
+    An MCP client often starts the broker with a minimal environment (HOME,
+    LOGNAME, PATH, SHELL, USER). `systemctl --user` and `journalctl --user`
+    need XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS, or they fail.
+    """
+    env = dict(os.environ)
+    runtime = f"/run/user/{os.getuid()}"
+    if os.path.isdir(runtime):
+        env.setdefault("XDG_RUNTIME_DIR", runtime)
+        if os.path.exists(f"{runtime}/bus"):
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+    return env
 
 
 def env_file_values() -> dict[str, str]:

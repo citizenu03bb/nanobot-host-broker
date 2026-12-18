@@ -68,13 +68,35 @@ Each plugin reads its options from `[plugins.<name>]`.
 
 With `audit = true` the broker appends one JSON line per tool call and per approval event to `<state_dir>/audit/audit-YYYY-MM.jsonl` (folder `0700`, files `0600`, never deleted by the broker). A call record has the tool, its `trust` (`trusted`/`untrusted`) and `effect` (`read`/`write_local`/`outward`/`admin`) metadata, its arguments, `ok` or the error, the duration, and the length and SHA-256 of the result; when a recent untrusted read is active (`taint_window_s > 0`), `tool_call` and `approval_requested` records also include `tainted_by`. Approval events (`approval_requested`, `approval_granted`, `approval_wrong_code`, `approval_cancelled`, `approval_refused`) carry the kind and request id, never the code. Arguments named like a secret (`code`, `token`, `password`, `stdin`, ...) are stored as `[redacted]`, and any string over 400 characters (a mail body, file contents) as its length and hash. Results are not stored unless `audit_preview` asks for a short head. The record is the broker's own account of what the agent asked for, independent of the agent's transcript; it joins to that transcript by tool name, `args_sha256` and time. A write failure never fails a tool.
 
+To inspect or export redacted nanobot session trajectories joined with the audit log (for debugging, auditing or evaluation), use the bundled CLI:
+
+```bash
+python -m hostbroker.trajectory --config ~/hostbroker/config.toml --stats
+python -m hostbroker.trajectory --config ~/hostbroker/config.toml --mixed-turns
+python -m hostbroker.trajectory --config ~/hostbroker/config.toml --out ~/trajectories.jsonl
+```
+
+`--config` derives `--audit-dir` and the MCP tool prefix (`mcp_<name>_`) automatically, and `--db` defaults to the most recently modified `~/.nanobot/sessions/*/sessions.sqlite3`. Output files are written `0600` with secrets and approval codes scrubbed; `--mixed-turns` lists turns that combine an untrusted read with a side-effecting tool call.
+
 ### Taint tracking
 
 With `taint_window_s > 0`, every successful call to a tool declared with `trust="untrusted"` (such as `gmail_search`, `gmail_read`, `github_read`, `web_search_deepseek`, `capture_read`) records its timestamp in `<state_dir>/taint.json` (`0600`, independent of `audit`). While any entry is within the rolling window, Telegram approval messages created by `approvals.request()` include a warning line naming the recent external source(s), and `gmail_draft_create` steps up to a one-time Telegram confirmation (`draft` → `gmail_draft_confirm`, controlled by `[plugins.gmail_drafts] require_approval_when_tainted`, default `true`).
 
 ### Policy and turn context
 
-With `policy_file`, every tool call is checked before it runs against `[tools.<name>]`, then `[defaults.<effect>]`, then `[defaults]`, then built-in defaults per effect. The condition comes from `turn_file`, which the agent's gateway writes (nanobot needs a small local patch): `{"v": 2, "turns": {id: {session, trigger, started_at, active, tainted_by}}, "sessions": {key: {tainted_by: {tool: ts}, cleared_at}}}`. Each MCP call names its turn in the request `_meta` key `nanobot_turn_id`, so concurrent sessions are judged separately; a call naming no turn is matched to the only active turn, and is `when_unknown` when several are active. An untrusted read taints its turn, and its session for `taint_window_s` (the text stays in the session history after the turn), until the gateway records a session reset (`cleared_at`). A missing, ended, stale or ambiguous turn gives `when_unknown` (fail-closed for outward and admin by default). `confirm` is only valid for tools registered with `self_confirm=True` (they ask the owner themselves, like `gmail_draft_create`); the broker refuses to start when the policy can resolve to `confirm` for any other tool.
+With `policy_file` (see [examples/policy.toml](examples/policy.toml) and [examples/config.toml](examples/config.toml)), every tool call is checked before it runs against `[tools.<name>]`, then `[defaults.<effect>]`, then `[defaults]`, then built-in defaults per effect. The condition comes from `turn_file`, written outside the agent's workspace: `{"v": 2, "turns": {id: {session, trigger, started_at, active, tainted_by}}, "sessions": {key: {tainted_by: {tool: ts}, cleared_at}}}`. Each MCP call names its turn in the request `_meta` key `nanobot_turn_id`, so concurrent sessions are judged separately; a call naming no turn is matched to the only active turn, and is `when_unknown` when several are active. An untrusted read taints its turn, and its session for `taint_window_s` (the text stays in the session history after the turn), until the gateway records a session reset (`cleared_at`). A missing, ended, stale or ambiguous turn gives `when_unknown` (fail-closed for outward and admin by default). `confirm` is only valid for tools registered with `self_confirm=True` (they ask the owner themselves, like `gmail_draft_create`); the broker refuses to start when the policy can resolve to `confirm` for any other tool.
+
+#### Installing the turn-context patch
+
+Until upstream nanobot exposes turn metadata natively, `hostbroker.turn_patch` installs a temporary compatibility bridge targeting `nanobot-ai 0.5.1` (it validates all three anchors in memory before touching disk and backs up unmodified files first):
+
+```bash
+python -m hostbroker.turn_patch --apply  --config ~/hostbroker/config.toml
+python -m hostbroker.turn_patch --check  --config ~/hostbroker/config.toml
+python -m hostbroker.turn_patch --remove
+```
+
+`--apply` is idempotent and stamps the resolved `turn_file` path from `--config` (or `--turn-file`) into `nanobot/agent/turn_context.py`. Re-run `--apply` after every `nanobot-ai` upgrade and restart the gateway.
 
 ## Built-in plugins
 
@@ -91,6 +113,8 @@ With `policy_file`, every tool call is checked before it runs against `[tools.<n
 | `file_send` | `file_list`, `file_send_request`, `file_send_confirm` | `dirs` allowlist in `[plugins.file_send]`; sends files up to 50 MB directly via Telegram `sendDocument`, with optional `adb` (LAN/Wi-Fi `adb push`) and `rclone` (private remote upload) fallbacks for larger files; every transfer needs a Telegram approval code |
 | `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
+| `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui]"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
+| `gateway` | `gateway_uptime`, `gateway_restart` | systemd user session (`systemctl --user`, `systemd-run --user`); see [Gateway](#gateway) |
 
 When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
 
@@ -156,6 +180,20 @@ autoplay = { key = "DPAD_CENTER", delay = 12, times = 2 }
 ```
 
 The box can't report what is on screen, so the tools say a title "should be starting". `tv_control` without a device acts on the device last used.
+
+### ComfyUI
+
+`comfyui` generates images (and optional reference-image img2img) through a local ComfyUI API server, gated by a Telegram approval code (`image`). Install the optional extra first:
+
+```bash
+~/.nanobot/venv/bin/pip install "nanobot-host-broker[comfyui]"
+```
+
+Configure `[plugins.comfyui]` with `base_url`, your exported API `workflow` JSON in `<config_dir>`, `prompt_node`/`prompt_input`, and `output_dir` (plus optional `seed_node`, `img2img_workflow`, `image_node`/`image_input`, and `reference_dirs`). On shared-GPU machines where ComfyUI should start on demand and yield to higher-priority services, see [examples/comfyui-proxy/](examples/comfyui-proxy/) for a stdlib-only systemd socket-activation proxy.
+
+### Gateway
+
+`gateway` exposes `gateway_uptime` (read-only `systemctl --user show` query) and `gateway_restart` (`effect="admin"`), which schedules a transient `systemd-run --user` timer (`delay_s`, default 30 s) so the current turn can finish replying before the service restarts. Restarts are rate-limited (`min_gap_s`, default 600 s), and `hostbroker.helpers.gateway_restart` verifies the health endpoint and MCP reconnection in `journalctl --user` before messaging you on Telegram. Set `check_turn_patch = true` under `[plugins.gateway]` to also verify the turn-context hooks after each restart.
 
 ## Taking the network away from the sandbox
 

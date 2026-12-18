@@ -1,0 +1,306 @@
+# Example declarative tool-execution policy for nanobot-host-broker.
+#
+# Point [broker] policy_file in your config.toml to a copy of this file, and
+# set [broker] turn_file (or run `python -m hostbroker.turn_patch --apply
+# --config config.toml`) so the broker knows each turn's origin and taint state.
+#
+# Conditions (evaluated in order: unknown -> cron -> tainted -> clean):
+#   when_clean   - active non-cron turn with no untrusted reads
+#   when_tainted - active non-cron turn after an untrusted read in this turn,
+#                  or in this session within [broker] taint_window_s (until /new)
+#   when_cron    - active turn started by a cron job
+#   when_unknown - turn.json missing, inactive, expired (> turn_ttl_s), or
+#                  ambiguous across concurrent active turns (fail-closed on
+#                  outward and admin tools)
+#
+# Decisions:
+#   "allow"   - run the tool normally
+#   "confirm" - require an interactive approval step; ONLY valid for tools
+#               registered with self_confirm=True (e.g. gmail_draft_create).
+#               The broker refuses to start if "confirm" is configured for a
+#               tool without its own approval handler.
+#   "deny"    - refuse the tool call and log the denial in the audit trail
+#
+# Resolution order:
+#   [tools.<name>] -> [defaults.<effect>] -> [defaults] -> built-in defaults
+
+[defaults]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+[defaults.read]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[defaults.write_local]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[defaults.outward]
+when_clean = "allow"
+when_tainted = "confirm"
+when_cron = "deny"
+when_unknown = "deny"
+
+[defaults.admin]
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"
+
+# --- Core approvals ---
+
+[tools.approval_pending]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.approval_refuse]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+# --- Gmail ---
+
+[tools.gmail_read]
+# Untrusted read: taints the current turn and session.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.gmail_search]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.gmail_draft_create]
+# Outward with self_confirm=True: steps up to Telegram approval when tainted.
+when_clean = "allow"
+when_tainted = "confirm"
+when_cron = "deny"
+when_unknown = "deny"
+
+[tools.gmail_draft_confirm]
+# Outward; already gated by Telegram approval code.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+# --- Calendar ---
+
+[tools.calendar_list]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.calendar_event_request]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.calendar_event_create]
+# Outward; already gated by Telegram approval code.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+# --- Capture ---
+
+[tools.capture_inboxes]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.capture_read]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.capture]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+# --- Code tasks ---
+
+[tools.code_task_repos]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.code_task_list]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.code_task_status]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.code_task_diff]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.code_task_request]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.code_task_followup]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.code_task_run]
+# Local write; already gated by Telegram approval code.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.code_task_apply]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.code_task_discard]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.code_task_push]
+# Outward; already gated by Telegram approval code.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+# --- GitHub & Git release ---
+
+[tools.github_digest]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.github_read]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.git_release_status]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+# --- Search ---
+
+[tools.web_search_deepseek]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+# --- File transfer ---
+
+[tools.file_list]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.file_send_request]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.file_send_confirm]
+# Outward; already gated by Telegram approval code.
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+# --- TV / DLNA ---
+
+[tools.tv_devices]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_media]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_cast]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_cast_file]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_control]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_open]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+# --- Admin & Root ---
+
+[tools.root_request]
+# Admin; gated by external root approval (fail-closed on cron and unknown turns).
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "deny"
+
+[tools.gateway_restart]
+# Example local admin tool: refused under taint, in cron, or when turn context is unknown.
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"

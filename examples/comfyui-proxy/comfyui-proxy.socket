@@ -1,0 +1,8 @@
+[Unit]
+Description=ComfyUI on-demand endpoint (127.0.0.1:8188)
+
+[Socket]
+ListenStream=127.0.0.1:8188
+
+[Install]
+WantedBy=sockets.target

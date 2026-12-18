@@ -16,6 +16,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
+[project.optional-dependencies]
+comfyui = ["httpx>=0.27", "pillow>=10"]
+
 [project.urls]
 Repository = "https://github.com/citizenu03bb/nanobot-host-broker"
 
