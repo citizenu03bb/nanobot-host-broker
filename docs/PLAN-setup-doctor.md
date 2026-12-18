@@ -102,4 +102,29 @@ L'utilisateur est devant l'ordinateur hôte, donc le flux actuel de `hostbroker.
 1. Une appli Google « External » passée en « Production » sans validation garde-t-elle des refresh tokens au-delà de 7 jours avec les scopes Gmail (scopes « restricted ») ? Si oui, le guide devrait recommander ce passage, et le problème des 7 jours disparaît. À vérifier dans la documentation Google avant d'écrire le guide.
 2. `setup` doit-il aussi installer le lanceur `examples/nanobot-bwrap`, qui coupe le réseau du bac à sable (section « Taking the network away from the sandbox ») ? Il demande lui aussi sudo, et pourrait se faire dans le même appel que `bwrap`. Proposition : oui, derrière `--no-network-sandbox` pour qui n'en veut pas.
 3. **Courriel et agenda sans Google.** Aujourd'hui, seuls les plugins Google donnent le courriel et l'agenda. Des plugins IMAP (lecture), SMTP ou brouillon IMAP (écriture) et CalDAV serviraient tout le monde (Fastmail, Proton via Bridge, Nextcloud, fournisseurs d'accès, et Gmail aussi par mot de passe d'application) sans projet Google Cloud ni expiration à 7 jours. C'est hors de ce plan, mais c'est la vraie réponse au « pas de compte Google ».
-4. **Le même problème avec Telegram.** Les approbations passent uniquement par Telegram (`core.telegram_send`), alors que nanobot gère d'autres canaux (Signal, Matrix, Discord, WhatsApp, e-mail…). Un utilisateur de nanobot sur Signal doit aujourd'hui créer un compte Telegram juste pour approuver. `approvals.request()` accepte déjà une fonction `send` : ouvrir les approbations aux autres canaux de nanobot est faisable, mais hors de ce plan. En attendant, le README doit dire clairement que Telegram est obligatoire.
+4. **Le même problème avec Telegram.** Les approbations passent uniquement par Telegram (`core.telegram_send`), alors que nanobot gère d'autres canaux (Signal, Matrix, Discord, WhatsApp, e-mail…). Un utilisateur de nanobot sur Signal doit aujourd'hui créer un compte Telegram juste pour approuver. `approvals.request()` accepte déjà une fonction `send` : ouvrir les approbations aux autres canaux de nanobot est faisable, mais hors de ce plan. La file d'envoi de nanobot pourrait servir d'adaptateur unique (voir l'annexe). En attendant, le README doit dire clairement que Telegram est obligatoire.
+
+## Annexe : la file d'envoi de nanobot comme canal d'approbation
+
+Lu dans `nanobot-ai` 0.5.1 (build `2e1abce`), `nanobot/channels/outbox.py` et `channels/manager.py`. Rien n'a encore été testé en conditions réelles.
+
+**Fonctionnement**
+
+- La file est un fichier SQLite, `<données nanobot>/delivery/outbox.sqlite3` (ici `~/.nanobot/delivery/outbox.sqlite3`), en `0600`, hors du workspace : l'agent, dans le bac à sable, ne peut pas la lire.
+- Le gateway la relit toutes les 30 s (`RETRY_SECONDS`) et envoie chaque ligne `pending` par l'adaptateur du canal (`_send_once`). L'envoi ne passe pas par la boucle de l'agent : le message n'entre pas dans l'historique de la session.
+- Une ligne contient un `OutboundMessage` sérialisé : `channel`, `chat_id`, `content`, `buttons` (générique : chaque adaptateur les affiche à sa façon), `media`, et un `delivery` (`run_id`, `session_key`, `session_generation`). Avec `session_generation` à `null`, la vérification de session est sautée.
+- Après l'envoi, le texte est effacé de la base (`payload=NULL`, `PRAGMA secure_delete=ON`). Une ligne non envoyée expire au bout d'une heure.
+
+**Ce que ça apporterait**
+
+- Un seul adaptateur pour tous les canaux de nanobot. Le broker n'aurait plus aucun identifiant de canal à détenir, même pas le token Telegram.
+- Les boutons et les pièces jointes passent par le même chemin : `file_send` pourrait en profiter.
+
+**Limites**
+
+1. **Interface interne.** Le format de la table et de `OutboundMessage` n'est pas documenté. La docstring dit qu'un seul gateway possède la base : un second écrivain est toléré par SQLite, mais pas prévu. Le risque est le même que pour le patch de tour : une mise à jour de nanobot peut tout casser. Il faudrait donc vérifier la version visée et ajouter un contrôle dans `doctor`.
+2. **Délai.** Jusqu'à 30 s avant l'envoi, au lieu d'un envoi immédiat aujourd'hui.
+3. **File bloquée.** `claim` attend que les messages plus anciens vers la même conversation soient partis : un message coincé retarde les approbations.
+4. **Écho par canal.** La file ne change rien à la question de fond : sur Matrix, Signal ou Discord, l'adaptateur pourrait renvoyer à nanobot le message envoyé, et l'agent verrait le code. Il faut toujours une vérification par canal ; la file supprime seulement le code d'envoi propre à chaque canal.
+
+**Test qui tranche** (à faire avec l'accord du propriétaire, puisqu'il envoie un vrai message) : insérer une ligne vers la conversation Telegram du propriétaire, vérifier qu'elle arrive en moins de 30 s, que le journal du gateway montre `status=sent`, et que le message n'apparaît pas dans l'historique de la session. Le même test sur un deuxième canal (Matrix ou Signal) vérifierait l'écho.
