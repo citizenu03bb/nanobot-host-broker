@@ -494,6 +494,13 @@ class CodeTask(Base):
             echo "Added a line to README." > "$out"
             """))
         codex.chmod(0o755)
+        import unittest.mock
+        from hostbroker import codexbox  # the bwrap box is covered in test_codexbox
+        fake = (lambda exe, wt, stage, prompt: [str(exe), "exec", "-o", str(stage / codexbox.LAST), prompt])
+        for name, value in (("argv", fake), ("stage", lambda stage: stage.mkdir(mode=0o700))):
+            patcher = unittest.mock.patch.object(codexbox, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         b = build(self.config(f'[plugins.codetask]\ncodex = "{codex}"\n', plugins=("codetask",)))
         out = call(b, "code_task_request", repo="r", task="Append a line to README and check it.")
         rid = out.split("request_id=")[1].split(".")[0]

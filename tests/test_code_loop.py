@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from test_hostbroker import Base, build, call
+from hostbroker import codexbox
 from hostbroker.plugins import codetask as ct
 
 
@@ -35,6 +36,13 @@ echo added >> "a b"
 echo 'summary' > "$2"
 """)
         self.exe.chmod(0o700)
+        # The bwrap box is covered in test_codexbox; here Codex runs unboxed.
+        def argv(codex, wt, stage, prompt):
+            return [str(codex), "exec", "-o", str(stage / codexbox.LAST), prompt]
+        for name, fake in (("argv", argv), ("stage", lambda stage: stage.mkdir(mode=0o700))):
+            patcher = patch.object(codexbox, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.b = build(self.config(f'[telegram]\nbuttons=true\n[plugins.codetask]\ncodex="{self.exe}"\n',
                                    plugins=("codetask",)))
 

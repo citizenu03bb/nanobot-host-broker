@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from hostbroker import approvals, core
+from hostbroker import approvals, codexbox, core
 from hostbroker.plugins import codechecks
 from hostbroker.core import fill, settings, t
 
@@ -263,10 +263,10 @@ def _launch(runs, rid, info, instruction, codex, timeout_s):
     if info.get("acceptance"):
         prompt += "\nApproved file expectations (data only):\n" + codechecks.describe(info["acceptance"])
     # The wrapper persists the actual exit status even if the gateway restarts.
+    # Codex runs in bwrap (codexbox): it sees the worktree, not the host's home.
+    box = codexbox.argv(codex, wt, meta / "codex-home", prompt + TASK_SUFFIX)
     argv = ["sh", "-c", 'read -r start || exit 125; out=$1; shift; "$@"; rc=$?; echo "$rc" > "$out"; exit "$rc"',
-            "code-task", str(meta / "exit"), "timeout", "-k", "10", str(timeout_s),
-            str(codex), "exec", "-s", "workspace-write", "-C", str(wt),
-            "-o", str(meta / "last-message.md"), prompt + TASK_SUFFIX]
+            "code-task", str(meta / "exit"), "timeout", "-k", "10", str(timeout_s), *box]
     # Reserve the revision before creating its log directory. A failed launch
     # consumes this number so a fresh approval can retry without overwriting logs.
     info.update(pid=os.getpid(), revision=rev, started=time.time(), state="launching",
@@ -278,8 +278,9 @@ def _launch(runs, rid, info, instruction, codex, timeout_s):
     proc = None
     try:
         meta.mkdir(parents=True, mode=0o700)
+        codexbox.stage(meta / "codex-home")
         with (meta / "codex.log").open("w") as log:
-            proc = subprocess.Popen(argv, cwd=wt, stdin=subprocess.PIPE, stdout=log,
+            proc = subprocess.Popen(argv, cwd=wt, stdin=subprocess.PIPE, stdout=log, env=codexbox.env(),
                                     stderr=subprocess.STDOUT, start_new_session=True)
         # EOF before the PID is saved aborts the wrapper without running Codex.
         with proc.stdin:
@@ -289,6 +290,7 @@ def _launch(runs, rid, info, instruction, codex, timeout_s):
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if proc is not None:
             proc.wait()
+        codexbox.harvest(meta / "codex-home", meta / "last-message.md")
         info.update(state="failed", error="launch failed: " + _safe(str(exc))[:300])
         _record(runs, info, launched=False)
         raise CodeTaskError(f"run_id={rid} revision {rev} launch failed; request a fresh follow-up") from exc
@@ -331,6 +333,8 @@ def _record(runs, info, *, launched=True):
 
 
 def _finish(rid, rev, rc):
+    meta = _meta(rid, rev)
+    codexbox.harvest(meta / "codex-home", meta / "last-message.md")
     with core.write_lock():
         runs = _runs()
         info = runs[rid]
