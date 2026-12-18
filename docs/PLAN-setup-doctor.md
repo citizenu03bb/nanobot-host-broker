@@ -131,6 +131,7 @@ Lu dans `nanobot-ai` 0.5.1 (build `2e1abce`), `nanobot/channels/outbox.py` et `c
 
 **Résultat sur Telegram (2026-12-18).** Une ligne écrite depuis un processus séparé avec les classes de nanobot (`DeliveryOutbox.record`, `session_generation=null`, `run_id` libre) :
 
+- reçue sur le téléphone du propriétaire ;
 - envoyée par le gateway en service 12 s après l'insertion, `status=sent` dans la base et dans le journal du gateway ;
 - texte effacé de la base après l'envoi ;
 - absente de l'historique : la révision et le nombre de messages des sessions Telegram n'ont pas bougé, et le marqueur du test ne se trouve ni dans `sessions.sqlite3` (`messages`, `history_entries`, `pending_inputs`, `checkpoints`, WAL compris) ni dans le workspace.
