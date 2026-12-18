@@ -10,14 +10,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import httpx
-from PIL import Image
+try:
+    import httpx
+    from PIL import Image
+    HAS_COMFYUI_DEPS = True
+except ModuleNotFoundError:
+    httpx = None
+    Image = None
+    HAS_COMFYUI_DEPS = False
 
 from hostbroker import core
 from hostbroker.loader import ConfigError
 from hostbroker.plugins import comfyui as plugin
 
 
+@unittest.skipUnless(HAS_COMFYUI_DEPS, "comfyui extra (httpx, pillow) not installed")
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -296,7 +303,7 @@ class OptionalDependencies(unittest.TestCase):
         self.assertIn('pip install "nanobot-host-broker[comfyui]"', str(ctx.exception))
 
     def test_missing_pillow_raises_config_error(self):
-        with patch.dict(sys.modules, {"PIL": None, "PIL.Image": None, "PIL.ImageOps": None}):
+        with patch.dict(sys.modules, {"httpx": Mock(), "PIL": None, "PIL.Image": None, "PIL.ImageOps": None}):
             with self.assertRaises(ConfigError) as ctx:
                 plugin.register(Mock(), {})
         self.assertIn("pillow", str(ctx.exception))
