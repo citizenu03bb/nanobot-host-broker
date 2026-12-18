@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -18,6 +19,63 @@ from hostbroker.loader import ConfigError
 
 
 MAX_REFERENCE_BYTES = 20 * 1024**2
+
+META = {
+    "name": "comfyui",
+    "summary": "Approved local image generation via a loopback ComfyUI API graph.",
+    "extra": "comfyui",
+    "options": {
+        "base_url": {"type": "loopback_url", "required": True, "default": "http://127.0.0.1:8188"},
+        "workflow": {"type": "config_filename", "required": True},
+        "prompt_node": {"type": "str", "required": True},
+        "output_dir": {"type": "output_dir", "required": True},
+        "prompt_input": {"type": "str", "required": False, "default": "text"},
+        "seed_node": {"type": "str", "required": False},
+        "seed_input": {"type": "str", "required": False, "default": "seed"},
+        "img2img_workflow": {"type": "config_filename", "required": False},
+        "image_node": {"type": "str", "required": False},
+        "image_input": {"type": "str", "required": False, "default": "image"},
+        "reference_dirs": {"type": "list[read_dir]", "required": False},
+        "timeout_seconds": {"type": "int", "min": 1, "max": 3600, "required": False, "default": 180},
+    },
+    "manual_steps": [
+        "Install optional dependencies on the host: pip install 'nanobot-host-broker[comfyui]'.",
+        "Place your exported ComfyUI API workflow JSON in <config_dir>/<workflow> (mode 0600).",
+    ],
+}
+
+
+def check_prereqs(options: dict) -> list[dict]:
+    checks: list[dict] = []
+    for mod_name, pkg_label in (("httpx", "httpx"), ("PIL", "pillow")):
+        ok = importlib.util.find_spec(mod_name) is not None
+        checks.append({
+            "name": f"python:{pkg_label}",
+            "ok": ok,
+            "detail": f"{pkg_label} installed" if ok else f"{pkg_label} not installed",
+            "hint": "" if ok else "pip install 'nanobot-host-broker[comfyui]'",
+        })
+    workflow = (options or {}).get("workflow")
+    if workflow:
+        wf_path = settings.config_dir / str(workflow)
+        ok = wf_path.is_file() and not (wf_path.stat().st_mode & 0o022)
+        checks.append({
+            "name": "workflow_file",
+            "ok": ok,
+            "detail": f"{wf_path.name} present (0600)" if ok else f"{wf_path.name} missing or group/world-writable in config_dir",
+            "hint": "" if ok else f"Place {wf_path.name} in {settings.config_dir} with mode 0600",
+        })
+    output_dir = (options or {}).get("output_dir")
+    if output_dir:
+        out_path = Path(str(output_dir)).expanduser()
+        ok = out_path.is_dir()
+        checks.append({
+            "name": "output_dir",
+            "ok": ok,
+            "detail": "output_dir exists" if ok else f"output_dir {output_dir} does not exist",
+            "hint": "" if ok else f"Create directory {output_dir}",
+        })
+    return checks
 
 
 def _require_deps():

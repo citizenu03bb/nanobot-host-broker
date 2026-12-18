@@ -14,6 +14,7 @@ untrusted_paths = ["~/.nanobot/workspace"]   # what the agent can write: no plug
 # policy_file = "policy.toml"    # declarative per-tool policy table (see examples/policy.toml)
 # turn_file = "~/.local/state/nanobot-host-broker/turn.json"  # written by hostbroker.turn_patch
 # turn_ttl_s = 600               # seconds before an active turn counts as unknown (default 600)
+# conf_dir = "conf.d"            # optional per-plugin TOML folder (relative to this file, mode 0700)
 plugins = ["root", "codetask", "git_release", "gmail", "gmail_drafts", "calendar", "github", "capture"]
 plugin_paths = ["plugins"]       # relative to this file
 local_plugins = ["hello"]        # plugins/hello.py
@@ -41,7 +42,10 @@ timezone = "Europe/Berlin"
 [plugins.hello]
 greeting = "Hello"
 
-# Add "file_send", "tv", "deepseek_search", "comfyui" and "gateway" to plugins to use these (README).
+# Add "extensions", "file_send", "tv", "deepseek_search", "comfyui" and "gateway" to plugins to use these (README).
+# [plugins.extensions]           # requires [broker] conf_dir = "conf.d"
+# auto_restart = false           # true to schedule a delayed systemd --user restart after applying changes
+
 # [plugins.file_send]
 # dirs = ["~/Downloads", "~/Documents"]
 # max_telegram_bytes = 50000000      # 50 MB Telegram Bot API limit

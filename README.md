@@ -25,7 +25,13 @@ Into the Python environment nanobot runs in:
 ~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker
 ```
 
-Copy `examples/config.toml` (and `examples/plugins/` if you want local plugins) somewhere outside the agent's workspace, and edit it. Check what nanobot will see:
+Copy `examples/config.toml` (and `examples/plugins/` if you want local plugins) somewhere outside the agent's workspace, and edit it — or bootstrap a minimal skeleton with `init`:
+
+```bash
+~/.nanobot/venv/bin/python -m hostbroker init --dir ~/hostbroker
+```
+
+Check what nanobot will see:
 
 ```bash
 ~/.nanobot/venv/bin/python -m hostbroker --config ~/hostbroker/config.toml --list-tools
@@ -57,7 +63,8 @@ One TOML file. `[broker]`:
 | `taint_window_s` | seconds an untrusted read counts: globally, or for its session with `turn_file` (default `0`); see below |
 | `policy_file` | per-tool policy table (`allow`/`confirm`/`deny` for `when_clean`, `when_tainted`, `when_cron`, `when_unknown`); unset = everything allowed; see below |
 | `turn_file`, `turn_ttl_s` | turn context written by the agent's gateway (outside `untrusted_paths`), and the age after which an active turn counts as unknown (default `600`) |
-| `plugins` | built-in plugins to load, in order |
+| `plugins` | built-in or installed `entry_points` (`hostbroker.plugins`) plugins to load, in order |
+| `conf_dir` | optional folder (relative to `config.toml`, mode `0700`) of per-plugin `<name>.toml` files (`enabled = true/false`, `[options]`), loaded in sorted order after `plugins` and never overriding plugins already declared in `config.toml` |
 | `plugin_paths`, `local_plugins` | folders of your own plugins (relative to the config file) and the `<name>.py` files to load from them |
 
 `[telegram]`: `env_file` (a `KEY=VALUE` file read without a shell), `token_var` (default `TELEGRAM_BOT_TOKEN`), `chat_id` (default: the first approved Telegram chat in nanobot's `pairing.json`). `buttons` (default `false`): add Approve / Refuse buttons to approval messages; it needs `"inlineKeyboards": true` under `channels.telegram` in nanobot's config, which makes nanobot deliver a tap as your message. Codes come from the same bot you talk to nanobot with.
@@ -115,6 +122,7 @@ python -m hostbroker.turn_patch --remove
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 | `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui]"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
 | `gateway` | `gateway_uptime`, `gateway_restart` | systemd user session (`systemctl --user`, `systemd-run --user`); see [Gateway](#gateway) |
+| `extensions` | `extensions_catalog`, `extension_info`, `extension_configure_request`, `extension_configure_apply` | `[broker] conf_dir = "conf.d"`; lets the agent inspect available extensions/prerequisites and propose Telegram-approved `conf.d/<name>.toml` changes (never touches `root`, `extensions`, `codetask`, `local_plugins`, or plugins declared in `config.toml`) |
 
 When a loaded plugin declares an approval kind, the core adds `approval_pending`, which lists open requests (never the codes) and tells the agent which tool takes each kind of code, and `approval_refuse`, which drops a request you refused.
 
@@ -228,6 +236,15 @@ def register(broker, options):
 - For an action that needs your code, call `approvals.request(kind, payload, summary, what)` in one tool and `approvals.check(kind, request_id, code)` in another, and declare the pair with `broker.approval_kind(kind, tool_name)`. `approvals.sent_note(kind, request_id, tool, action)` is the text the request tool returns. See `examples/plugins/hello.py`.
 
 Local plugins are imported from their file as `hostbroker_local.<name>`, so they can't shadow other modules. Keep the folder outside the agent's workspace: the loader checks it and every `.py` file in it.
+
+Third-party Python packages can also expose opt-in plugins via standard `entry_points`:
+
+```toml
+[project.entry-points."hostbroker.plugins"]
+my_tool = "my_pkg.hostbroker_plugin:register"
+```
+
+Installed entry points are never loaded automatically; they become available only when explicitly listed in `[broker] plugins` or enabled in `conf.d/<name>.toml`. Before importing any entry-point module, the loader validates every dotted module component and package directory on disk (`find_spec` + `_safe()`). Optional `META` and `check_prereqs(options)` attributes on the module allow `extensions_catalog` / `extension_info` to display its schema and local prerequisites.
 
 ## Tests
 

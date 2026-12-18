@@ -54,6 +54,7 @@ class Settings:
     turn_file: Path | None = None    # per-turn context JSON written by the gateway
     turn_ttl_s: int = 600            # max age of an active turn in seconds
     config_path: Path | None = None  # resolved path of the loaded broker TOML config
+    conf_dir: Path | None = None     # optional conf.d/ directory of per-plugin TOML configs
     server_name: str = "host"        # MCP server name from [broker] name
 
 

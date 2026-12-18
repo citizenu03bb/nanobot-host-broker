@@ -304,3 +304,31 @@ when_clean = "allow"
 when_tainted = "deny"
 when_cron = "deny"
 when_unknown = "deny"
+
+# --- Extensions management ---
+
+[tools.extensions_catalog]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.extension_info]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "allow"
+when_unknown = "allow"
+
+[tools.extension_configure_request]
+# Admin; gated by Telegram approval (fail-closed on taint, cron, and unknown turns).
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"
+
+[tools.extension_configure_apply]
+# Admin; consumes one-time Telegram approval code (fail-closed on taint, cron, and unknown turns).
+when_clean = "allow"
+when_tainted = "deny"
+when_cron = "deny"
+when_unknown = "deny"

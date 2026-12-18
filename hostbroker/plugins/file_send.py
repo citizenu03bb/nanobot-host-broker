@@ -22,6 +22,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import shutil
 import stat
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,6 +39,54 @@ DEFAULT_TRANSFER_TIMEOUT = 300
 MAX_LIST_LIMIT = 100
 MAX_CAPTION_LEN = 300
 VALID_METHODS = ("auto", "telegram", "adb", "rclone")
+
+META = {
+    "name": "file_send",
+    "summary": "Approved file delivery from allowlisted local directories to mobile via Telegram, ADB, or rclone.",
+    "extra": None,
+    "options": {
+        "dirs": {"type": "list[read_dir]", "required": True},
+        "max_telegram_bytes": {"type": "int", "min": 1, "max": 2_000_000_000, "required": False, "default": DEFAULT_MAX_TELEGRAM_BYTES},
+        "max_file_bytes": {"type": "int", "min": 1, "max": 20_000_000_000, "required": False, "default": DEFAULT_MAX_FILE_BYTES},
+        "max_depth": {"type": "int", "min": 0, "max": 16, "required": False, "default": DEFAULT_MAX_DEPTH},
+        "adb": {"type": "str", "required": False},
+        "adb_dest": {"type": "str", "required": False, "default": DEFAULT_ADB_DEST},
+        "adb_serial": {"type": "str", "required": False},
+        "adb_timeout": {"type": "int", "min": 10, "max": 3600, "required": False, "default": DEFAULT_TRANSFER_TIMEOUT},
+        "rclone": {"type": "str", "required": False},
+        "rclone_remote": {"type": "str", "required": False},
+        "rclone_timeout": {"type": "int", "min": 10, "max": 3600, "required": False, "default": DEFAULT_TRANSFER_TIMEOUT},
+    },
+    "manual_steps": [
+        "Configure one or more allowlisted directories in dirs (outside untrusted_paths and sensitive folders).",
+    ],
+}
+
+
+def check_prereqs(options: dict) -> list[dict]:
+    opts = options or {}
+    raw_dirs = opts.get("dirs") or []
+    dirs_ok = isinstance(raw_dirs, list) and bool(raw_dirs) and all(
+        isinstance(d, str) and Path(d).expanduser().is_dir() for d in raw_dirs
+    )
+    checks: list[dict] = [{
+        "name": "dirs",
+        "ok": dirs_ok,
+        "detail": f"{len(raw_dirs)} allowlisted dir(s) present" if dirs_ok else "dirs missing or not existing directories",
+        "hint": "" if dirs_ok else "Configure existing directories in dirs",
+    }]
+    for key in ("adb", "rclone"):
+        val = str(opts.get(key) or "").strip()
+        if val:
+            found = (Path(val).expanduser().is_file() if ("/" in val or val.startswith("~"))
+                     else shutil.which(val) is not None)
+            checks.append({
+                "name": f"bin:{key}",
+                "ok": found,
+                "detail": f"{val} found" if found else f"{val} not found",
+                "hint": "" if found else f"Install {key} or update the {key} option path",
+            })
+    return checks
 
 
 class FileSendError(ValueError):

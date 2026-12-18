@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import grp
 import importlib
+import importlib.machinery
+import importlib.metadata
 import importlib.util
 import os
 import pwd
@@ -34,6 +36,9 @@ from hostbroker.core import Broker, settings, xdg_dir
 
 class ConfigError(Exception):
     pass
+
+
+ENTRY_POINT_GROUP = "hostbroker.plugins"
 
 
 def _expand(value: str, base: Path | None = None) -> Path:
@@ -149,6 +154,22 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     if isinstance(turn_ttl_s, bool) or not isinstance(turn_ttl_s, int) or turn_ttl_s < 1:
         raise ConfigError(f"{path}: broker.turn_ttl_s must be an integer >= 1")
     settings.turn_ttl_s = turn_ttl_s
+    if "conf_dir" in b:
+        raw_cd = b["conf_dir"]
+        if not isinstance(raw_cd, str) or not raw_cd.strip():
+            raise ConfigError(f"{path}: broker.conf_dir must be a non-empty path string")
+        cd = _expand(raw_cd, path.parent)
+        real_cd = cd.resolve()
+        for bad in untrusted:
+            if real_cd == bad or bad in real_cd.parents:
+                raise ConfigError(f"conf_dir {cd} is inside {bad}, which the agent can write")
+        if cd.exists() or cd.is_symlink():
+            if not cd.is_dir():
+                raise ConfigError(f"{path}: conf_dir {cd} is not a directory")
+            _safe(cd, untrusted, "conf_dir")
+        settings.conf_dir = real_cd
+    else:
+        settings.conf_dir = None
     tg = cfg.get("telegram", {})
     settings.env_file = _expand(tg["env_file"]) if tg.get("env_file") else None
     settings.telegram_token_var = tg.get("token_var", "TELEGRAM_BOT_TOKEN")
@@ -158,6 +179,165 @@ def configure(path: Path) -> tuple[dict, list[Path]]:
     if not isinstance(settings.telegram_buttons, bool):
         raise ConfigError(f"{path}: telegram.buttons must be true or false")
     return cfg, untrusted
+
+
+def _resolve_component_spec(dotted: str, search_locations: list[str] | None):
+    """Find a module's ModuleSpec without executing parent packages when possible."""
+    try:
+        if search_locations is None:
+            return importlib.util.find_spec(dotted)
+        spec = importlib.machinery.PathFinder.find_spec(dotted, search_locations)
+        if spec is None:
+            spec = importlib.util.find_spec(dotted)
+        return spec
+    except (ModuleNotFoundError, ValueError) as exc:
+        raise ConfigError(f"cannot locate module {dotted!r}: {exc}") from exc
+
+
+def safe_entry_point_spec(ep, untrusted: list[Path]):
+    """Validate every module component of an EntryPoint on disk before importing it.
+
+    Checks every dotted component of ``ep.module`` (e.g. ``pkg``, ``pkg.sub``,
+    ``pkg.sub.mod``), refuses missing specs or non-file origins, and runs
+    ``_safe()`` on each origin file and parent package directory before any
+    import happens. Returns the final ``ModuleSpec`` for ``ep.module``.
+    """
+    module_name = getattr(ep, "module", "")
+    ep_name = getattr(ep, "name", module_name)
+    if not isinstance(module_name, str) or not module_name:
+        raise ConfigError(f"entry point {ep_name!r} has an invalid module name {module_name!r}")
+    parts = module_name.split(".")
+    if any(not p.isidentifier() for p in parts):
+        raise ConfigError(f"entry point {ep_name!r} has an invalid module name {module_name!r}")
+
+    search_locations: list[str] | None = None
+    spec = None
+    for idx in range(len(parts)):
+        dotted = ".".join(parts[: idx + 1])
+        spec = _resolve_component_spec(dotted, search_locations)
+        if spec is None:
+            raise ConfigError(f"entry point {ep_name!r}: module {dotted!r} not found")
+        if not spec.has_location or not spec.origin:
+            raise ConfigError(
+                f"entry point {ep_name!r}: module {dotted!r} has no file on disk"
+            )
+        origin = Path(spec.origin)
+        if not origin.is_file():
+            raise ConfigError(
+                f"entry point {ep_name!r}: module {dotted!r} origin {origin} is not a file"
+            )
+        _safe(origin, untrusted, f"entry point plugin {ep_name!r}")
+        if origin.name == "__init__.py" or spec.submodule_search_locations is not None:
+            _safe(origin.parent, untrusted, f"entry point package {ep_name!r}")
+            for loc in spec.submodule_search_locations or ():
+                loc_path = Path(loc)
+                if loc_path.exists():
+                    _safe(loc_path, untrusted, f"entry point package {ep_name!r}")
+        else:
+            _safe(origin.parent, untrusted, f"entry point folder {ep_name!r}")
+
+        if idx < len(parts) - 1:
+            if spec.submodule_search_locations is None:
+                raise ConfigError(
+                    f"entry point {ep_name!r}: {dotted!r} is not a package"
+                )
+            search_locations = list(spec.submodule_search_locations)
+
+    return spec
+
+
+def load_entry_point_module(ep, untrusted: list[Path]):
+    """Safely validate and import the module referenced by an EntryPoint."""
+    safe_entry_point_spec(ep, untrusted)
+    return importlib.import_module(ep.module)
+
+
+def _find_entry_point(name: str):
+    matches = [
+        ep for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)
+        if ep.name == name
+    ]
+    if len(matches) > 1:
+        vals = ", ".join(sorted(getattr(ep, "value", str(ep)) for ep in matches))
+        raise ConfigError(f"duplicate entry point for plugin {name!r}: {vals}")
+    return matches[0] if matches else None
+
+
+def _resolve_entry_point_register(ep, untrusted: list[Path]):
+    module = load_entry_point_module(ep, untrusted)
+    attr = getattr(ep, "attr", None)
+    if attr:
+        target = module
+        for part in attr.split("."):
+            try:
+                target = getattr(target, part)
+            except AttributeError as exc:
+                raise ConfigError(
+                    f"entry point {ep.name!r}: {ep.module!r} has no attribute {attr!r}"
+                ) from exc
+    else:
+        try:
+            target = getattr(module, "register")
+        except AttributeError as exc:
+            raise ConfigError(
+                f"entry point {ep.name!r}: {ep.module!r} has no 'register' function"
+            ) from exc
+    if not callable(target):
+        raise ConfigError(f"entry point {ep.name!r}: register target is not callable")
+    return target
+
+
+def _load_plugin_register(name: str, untrusted: list[Path]):
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ConfigError(f"bad plugin name {name!r}")
+    try:
+        module = importlib.import_module(f"hostbroker.plugins.{name}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"hostbroker.plugins.{name}":
+            raise
+        ep = _find_entry_point(name)
+        if ep is None:
+            raise ConfigError(f"no built-in plugin {name!r}") from exc
+        return _resolve_entry_point_register(ep, untrusted)
+    return module.register
+
+
+def _load_conf_dir(
+    conf_dir: Path,
+    untrusted: list[Path],
+    declared: set[str],
+    config_name: str,
+) -> list[tuple[str, dict]]:
+    """Read and validate sorted conf.d/*.toml files; return active (name, options)."""
+    if not conf_dir.is_dir():
+        raise ConfigError(f"conf_dir {conf_dir} is not a directory")
+    _safe(conf_dir, untrusted, "conf_dir")
+    active: list[tuple[str, dict]] = []
+    for file in sorted(conf_dir.glob("*.toml")):
+        if not file.is_file():
+            raise ConfigError(f"plugin config {file} is not a file")
+        _safe(file, untrusted, "plugin config")
+        name = file.stem
+        if not name.isidentifier():
+            raise ConfigError(f"{file}: bad plugin name {name!r}")
+        if name in declared:
+            raise ConfigError(
+                f"{file}: plugin {name!r} is already declared in {config_name}"
+            )
+        data = read_config(file)
+        unknown = set(data) - {"enabled", "options"}
+        if unknown:
+            raise ConfigError(
+                f"{file}: unknown key(s): {', '.join(sorted(unknown))}"
+            )
+        if "enabled" not in data or not isinstance(data["enabled"], bool):
+            raise ConfigError(f"{file}: 'enabled' must be true or false")
+        opts = data.get("options", {})
+        if not isinstance(opts, dict):
+            raise ConfigError(f"{file}: 'options' must be a table")
+        if data["enabled"]:
+            active.append((name, opts))
+    return active
 
 
 def _import_local(name: str, folders: list[Path]):
@@ -183,19 +363,23 @@ def build(path: Path) -> Broker:
             raise ConfigError(f"plugin folder {folder} does not exist")
         _safe_tree(folder, untrusted)
     options = cfg.get("plugins", {})
+    if not isinstance(options, dict):
+        raise ConfigError(f"{path}: [plugins] must be a table")
+    plugins_list = b.get("plugins", [])
+    local_list = b.get("local_plugins", [])
+    declared = set(plugins_list) | set(local_list) | set(options.keys())
+    conf_d_plugins: list[tuple[str, dict]] = []
+    if settings.conf_dir is not None and (settings.conf_dir.exists() or settings.conf_dir.is_symlink()):
+        conf_d_plugins = _load_conf_dir(settings.conf_dir, untrusted, declared, path.name)
     broker = Broker(b.get("name", "host"))
-    for name in b.get("plugins", []):
-        if not name.isidentifier():
-            raise ConfigError(f"bad plugin name {name!r}")
-        try:
-            module = importlib.import_module(f"hostbroker.plugins.{name}")
-        except ModuleNotFoundError as exc:
-            if exc.name != f"hostbroker.plugins.{name}":
-                raise
-            raise ConfigError(f"no built-in plugin {name!r}") from exc
-        module.register(broker, options.get(name, {}))
-    for name in b.get("local_plugins", []):
-        if not name.isidentifier():
+    for name in plugins_list:
+        register = _load_plugin_register(name, untrusted)
+        register(broker, options.get(name, {}))
+    for name, opts in conf_d_plugins:
+        register = _load_plugin_register(name, untrusted)
+        register(broker, opts)
+    for name in local_list:
+        if not isinstance(name, str) or not name.isidentifier():
             raise ConfigError(f"bad plugin name {name!r}")
         _import_local(name, folders).register(broker, options.get(name, {}))
     if settings.policy_file is not None:
@@ -208,4 +392,12 @@ def build(path: Path) -> Broker:
     return broker
 
 
-__all__ = ["ConfigError", "build", "configure", "read_config"]
+__all__ = [
+    "ConfigError",
+    "ENTRY_POINT_GROUP",
+    "build",
+    "configure",
+    "load_entry_point_module",
+    "read_config",
+    "safe_entry_point_spec",
+]

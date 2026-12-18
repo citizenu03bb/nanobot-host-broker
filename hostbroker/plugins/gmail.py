@@ -8,6 +8,36 @@ from __future__ import annotations
 
 from hostbroker.google import gmail
 
+META = {
+    "name": "gmail",
+    "summary": "Read-only Gmail search and message reading via OAuth (gmail.readonly).",
+    "extra": None,
+    "options": {},
+    "manual_steps": [
+        "Save a Google Desktop OAuth client JSON as <config_dir>/gmail-client.json (mode 0600).",
+        "Run on the host: python -m hostbroker.google.auth --config <config.toml>",
+    ],
+}
+
+
+def check_prereqs(options: dict) -> list[dict]:
+    client_ok = gmail.client_file().is_file()
+    token_ok = gmail.token_file().is_file()
+    return [
+        {
+            "name": "oauth_client",
+            "ok": client_ok,
+            "detail": "gmail-client.json present" if client_ok else "gmail-client.json missing",
+            "hint": "" if client_ok else "Save Desktop OAuth client JSON in config_dir/gmail-client.json (mode 0600)",
+        },
+        {
+            "name": "oauth_token",
+            "ok": token_ok,
+            "detail": "gmail-token.json present" if token_ok else "gmail-token.json missing",
+            "hint": "" if token_ok else "Run: python -m hostbroker.google.auth --config <config.toml>",
+        },
+    ]
+
 
 def register(broker, options: dict) -> None:
     @broker.tool(trust="untrusted", effect="read")

@@ -1,7 +1,9 @@
 """python -m hostbroker --config FILE [--list-tools]
+python -m hostbroker init --dir DIR [--owner NAME] [--agent NAME] [--language en|fr] [--force]
 
-Serves the MCP tools over stdio (how the nanobot gateway starts it), or with
---list-tools prints them as JSON (name, description, input schema) and exits.
+Serves the MCP tools over stdio (how the nanobot gateway starts it), with
+--list-tools prints them as JSON (name, description, input schema) and exits,
+or with `init` bootstraps a minimal configuration directory.
 """
 
 from __future__ import annotations
@@ -24,10 +26,14 @@ def list_tools(broker) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == "init":
+        from hostbroker.init_cmd import run_init
+        return run_init(args_list[1:])
     ap = argparse.ArgumentParser(prog="hostbroker", description=__doc__.splitlines()[0])
     ap.add_argument("--config", required=True)
     ap.add_argument("--list-tools", action="store_true")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(args_list)
     try:
         broker = build(args.config)
     except ConfigError as exc:

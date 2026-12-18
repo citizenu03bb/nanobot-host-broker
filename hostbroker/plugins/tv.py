@@ -82,6 +82,58 @@ MAX_MEDIA_DEPTH = 6
 MAX_MEDIA_SCAN = 15_000
 IS_MOUNT = os.path.ismount
 
+META = {
+    "name": "tv",
+    "summary": "Cast YouTube to Chromecasts, open streaming apps on Android TV, and play local media via DLNA.",
+    "extra": None,
+    "options": {
+        "default": {"type": "str", "required": False},
+        "catt": {"type": "str", "required": False, "default": "catt"},
+        "catt_python": {"type": "str", "required": False},
+        "atv_python": {"type": "str", "required": False},
+        "media_from_rygel": {"type": "bool", "required": False, "default": False},
+        "media_dirs": {"type": "list[read_dir]", "required": False},
+        "media_mount_parents": {"type": "list[str]", "required": False},
+        "devices": {"type": "table", "required": True},
+        "apps": {"type": "table", "required": False},
+    },
+    "manual_steps": [
+        "Install catt on the host for Chromecast casting (e.g. uv tool install catt).",
+        "Pair any Android TV remote devices once on the host before enabling remote = true.",
+    ],
+}
+
+
+def check_prereqs(options: dict) -> list[dict]:
+    opts = options or {}
+    catt_bin = str(opts.get("catt") or "catt")
+    catt_ok = (Path(catt_bin).expanduser().is_file() if ("/" in catt_bin or catt_bin.startswith("~"))
+               else shutil.which(catt_bin) is not None)
+    checks: list[dict] = [{
+        "name": "bin:catt",
+        "ok": catt_ok,
+        "detail": f"{catt_bin} found" if catt_ok else f"{catt_bin} not found",
+        "hint": "" if catt_ok else "Install catt on the host (e.g. uv tool install catt)",
+    }]
+    atv_python = opts.get("atv_python")
+    if atv_python:
+        atv_ok = Path(str(atv_python)).expanduser().is_file()
+        checks.append({
+            "name": "atv_python",
+            "ok": atv_ok,
+            "detail": "atv_python found" if atv_ok else f"atv_python {atv_python} not found",
+            "hint": "" if atv_ok else "Create a venv with androidtvremote2 and set atv_python",
+        })
+    devices = opts.get("devices")
+    dev_ok = isinstance(devices, dict) and bool(devices)
+    checks.append({
+        "name": "devices",
+        "ok": dev_ok,
+        "detail": f"{len(devices)} device(s) configured" if dev_ok else "no devices configured",
+        "hint": "" if dev_ok else "Add at least one device under [options.devices]",
+    })
+    return checks
+
 
 def seconds(value: str) -> int | None:
     """YouTube's t= / start= values: "90", "90s", "1m30s", "1h2m3s"."""

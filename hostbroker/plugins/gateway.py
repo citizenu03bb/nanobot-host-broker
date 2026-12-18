@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -16,6 +18,43 @@ DEFAULT_UNIT = "nanobot-gateway.service"
 DEFAULT_HEALTH_URL = "http://127.0.0.1:18790/health"
 DEFAULT_DELAY_S = 30
 DEFAULT_MIN_GAP_S = 600
+
+META = {
+    "name": "gateway",
+    "summary": "Read systemd user gateway uptime and schedule delayed gateway restarts.",
+    "extra": None,
+    "options": {
+        "unit": {"type": "str", "required": False, "default": DEFAULT_UNIT},
+        "health_url": {"type": "loopback_url", "required": False, "default": DEFAULT_HEALTH_URL},
+        "delay_s": {"type": "int", "min": 1, "max": 3600, "required": False, "default": DEFAULT_DELAY_S},
+        "min_gap_s": {"type": "int", "min": 0, "max": 86400, "required": False, "default": DEFAULT_MIN_GAP_S},
+        "check_turn_patch": {"type": "bool", "required": False, "default": False},
+    },
+    "manual_steps": [
+        "Run the gateway under systemd --user (default unit: nanobot-gateway.service).",
+    ],
+}
+
+
+def check_prereqs(options: dict) -> list[dict]:
+    checks: list[dict] = []
+    for binary in ("systemctl", "systemd-run"):
+        found = shutil.which(binary) is not None
+        checks.append({
+            "name": f"bin:{binary}",
+            "ok": found,
+            "detail": f"{binary} found in PATH" if found else f"{binary} not found in PATH",
+            "hint": "" if found else "Requires systemd user session tools",
+        })
+    bus = Path(f"/run/user/{os.getuid()}/bus")
+    bus_ok = bus.exists()
+    checks.append({
+        "name": "systemd_user_bus",
+        "ok": bus_ok,
+        "detail": "user D-Bus socket present" if bus_ok else "user D-Bus socket not found",
+        "hint": "" if bus_ok else "Ensure systemd --user session is active",
+    })
+    return checks
 
 
 def schedule_restart(
