@@ -22,9 +22,11 @@ It is an independent project, not part of nanobot. Linux only. Version 0.2: the 
 On the machine that runs nanobot, with nanobot already set up and paired with you on Telegram:
 
 ```bash
-~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker
+~/.nanobot/venv/bin/pip install git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0
 ~/.nanobot/venv/bin/python -m hostbroker setup
 ```
+
+`@v0.2.0` installs this release; leave it out to get `main`, which may hold unreleased changes. To upgrade later, run the same `pip install` with the new tag, then `setup` again.
 
 `setup` asks nothing itself. It does, in order, and shows each step:
 
@@ -141,7 +143,7 @@ python -m hostbroker.turn_patch --remove
 | `file_send` | `file_list`, `file_send_request`, `file_send_confirm` | `dirs` allowlist in `[plugins.file_send]`; sends files up to 50 MB directly via Telegram `sendDocument`, with optional `adb` (LAN/Wi-Fi `adb push`) and `rclone` (private remote upload) fallbacks for larger files; every transfer needs a Telegram approval code |
 | `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
-| `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui]"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
+| `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui] @ git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
 | `gateway` | `gateway_uptime`, `gateway_restart` | systemd user session (`systemctl --user`, `systemd-run --user`); see [Gateway](#gateway) |
 | `extensions` | `extensions_catalog`, `extension_info`, `extension_configure_request`, `extension_configure_apply`, `extension_update_check`, `extension_update_request`, `extension_update_apply` | `[broker] conf_dir = "conf.d"`; lets the agent inspect available extensions/prerequisites and propose Telegram-approved `conf.d/<name>.toml` changes (never touches `root`, `extensions`, `codetask`, `local_plugins`, or plugins declared in `config.toml`) |
 
@@ -221,7 +223,7 @@ The box can't report what is on screen, so the tools say a title "should be star
 `comfyui` generates images (and optional reference-image img2img) through a local ComfyUI API server, gated by a Telegram approval code (`image`). Install the optional extra first:
 
 ```bash
-~/.nanobot/venv/bin/pip install "nanobot-host-broker[comfyui]"
+~/.nanobot/venv/bin/pip install "nanobot-host-broker[comfyui] @ git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0"
 ```
 
 Configure `[plugins.comfyui]` with `base_url`, your exported API `workflow` JSON in `<config_dir>`, `prompt_node`/`prompt_input`, and `output_dir` (plus optional `seed_node`, `img2img_workflow`, `image_node`/`image_input`, and `reference_dirs`). On shared-GPU machines where ComfyUI should start on demand and yield to higher-priority services, see [examples/comfyui-proxy/](examples/comfyui-proxy/) for a stdlib-only systemd socket-activation proxy.

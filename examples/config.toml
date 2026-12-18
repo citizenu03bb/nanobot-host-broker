@@ -63,7 +63,7 @@ greeting = "Hello"
 # [plugins.deepseek_search]
 # daily_cap = 30                 # paid searches a day; DEEPSEEK_API_KEY in env_file
 
-# [plugins.comfyui]              # pip install "nanobot-host-broker[comfyui]"
+# [plugins.comfyui]              # pip install "nanobot-host-broker[comfyui] @ git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0"
 # base_url = "http://127.0.0.1:8188"
 # workflow = "comfyui.json"      # API workflow JSON in <config_dir>
 # prompt_node = "27"
