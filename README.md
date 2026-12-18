@@ -19,6 +19,12 @@ It is an independent project, not part of nanobot. Linux only. Version 0.1: the 
 
 ## Install
 
+Before you start:
+
+- **nanobot with a sandboxed shell**: `tools.exec.sandbox: "bwrap"` and `restrictToWorkspace: true` in `~/.nanobot/config.json`. Without the sandbox the agent can already reach the host, and this server adds nothing.
+- **nanobot's Telegram channel**, paired with you. Approval codes come from that bot: the broker reads its token from `env_file` (`TELEGRAM_BOT_TOKEN`) and defaults to your approved chat (see [Configuration](#configuration)).
+- Only for the plugins you enable: Google tokens for mail and calendar ([Google tokens](#google-tokens)), [agent-sudo](https://github.com/citizenu03bb/agent-sudo) for `root_request`, and the commands a plugin lists (`catt`, `adb`, `rclone`…).
+
 Into the Python environment nanobot runs in:
 
 ```bash
@@ -46,6 +52,8 @@ Then add the server to nanobot's config (`~/.nanobot/config.json`, under `tools.
 ```
 
 `toolTimeout` must exceed 630 seconds if you enable `root_request`, which waits up to 5 minutes for your answer and then for the command.
+
+Optional: to judge each tool call by its own turn (cron or chat, per-session taint), install the [turn-context patch](#installing-the-turn-context-patch).
 
 ## Configuration
 
@@ -94,6 +102,10 @@ With `taint_window_s > 0`, every successful call to a tool declared with `trust=
 With `policy_file` (see [examples/policy.toml](examples/policy.toml) and [examples/config.toml](examples/config.toml)), every tool call is checked before it runs against `[tools.<name>]`, then `[defaults.<effect>]`, then `[defaults]`, then built-in defaults per effect. The condition comes from `turn_file`, written outside the agent's workspace: `{"v": 2, "turns": {id: {session, trigger, started_at, active, tainted_by}}, "sessions": {key: {tainted_by: {tool: ts}, cleared_at}}}`. Each MCP call names its turn in the request `_meta` key `nanobot_turn_id`, so concurrent sessions are judged separately; a call naming no turn is matched to the only active turn, and is `when_unknown` when several are active. An untrusted read taints its turn, and its session for `taint_window_s` (the text stays in the session history after the turn), until the gateway records a session reset (`cleared_at`). A missing, ended, stale or ambiguous turn gives `when_unknown` (fail-closed for outward and admin by default). `confirm` is only valid for tools registered with `self_confirm=True` (they ask the owner themselves, like `gmail_draft_create`); the broker refuses to start when the policy can resolve to `confirm` for any other tool.
 
 #### Installing the turn-context patch
+
+The patch is optional. Without `turn_file`, the policy sees no turns: a call is `when_clean` or `when_tainted`, judged by one global taint window, and `when_cron` and `when_unknown` never apply. With it, cron turns get their own rules, taint follows the session that read the untrusted text, and concurrent sessions are judged separately.
+
+Set `turn_file` only after `--apply` has succeeded. With `turn_file` set and no patch, nothing writes the file: every call is `when_unknown`, which refuses outward and admin tools by default.
 
 Until upstream nanobot exposes turn metadata natively, `hostbroker.turn_patch` installs a temporary compatibility bridge targeting `nanobot-ai 0.5.1` (it validates all three anchors in memory before touching disk and backs up unmodified files first):
 
