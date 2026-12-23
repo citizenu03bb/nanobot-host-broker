@@ -24,15 +24,16 @@ if args[-1] == "GetManagedObjects":
         if d.get("back") and not d["connected"]:
             d["back"] -= 1
             d["connected"] = d["back"] == 0
-        path = "/org/bluez/hci0/dev_" + d["address"].replace(":", "_")
+        path = "/org/bluez/" + d.get("hci", "hci0") + "/dev_" + d["address"].replace(":", "_")
         out[path] = {{"org.bluez.Device1": {{
             "Address": {{"data": d["address"]}}, "Alias": {{"data": d["name"]}}, "Paired": {{"data": d.get("paired", True)}},
-            "Connected": {{"data": d["connected"]}}, "UUIDs": {{"data": [SOURCE if d.get("phone") else SINK]}}}}}}
+            "Connected": {{"data": d["connected"]}}, "Icon": {{"data": d.get("icon", "audio-headset")}},
+            "UUIDs": {{"data": [SOURCE if d.get("phone") else SINK]}}}}}}
         if d["connected"]:
             out[path + "/fd0"] = {{"org.bluez.MediaTransport1": {{"State": {{"data": d.get("state", "idle")}}}}}}
     print(json.dumps({{"type": "a{{oa{{sa{{sv}}}}}}", "data": [out]}}))
 else:
-    d = next(d for d in state["devices"] if args[-3].endswith(d["address"].replace(":", "_")))
+    d = next(d for d in state["devices"] if args[-3].endswith(d.get("hci", "hci0") + "/dev_" + d["address"].replace(":", "_")))
     if d.get("off"):
         sys.exit("Call failed: br-connection-page-timeout")
     if not d.get("stuck"):
@@ -76,25 +77,30 @@ class BluetoothTests(Base):
         self.assertEqual(self.asked(), [])
 
     def test_disconnect(self):
-        for device in ("", "speaker", "Speak"):
-            self.assertIn("Speaker is free", self.bt("disconnect", device))
+        for device in ("speaker", "Speak"):
+            self.assertIn("Speaker is disconnected", self.bt("disconnect", device))
             self.assertEqual(self.asked(), ["/org/bluez/hci0/dev_00_00_00_00_00_01 org.bluez.Device1 Disconnect"])
-        self.assertIn("own speakers", self.bt("disconnect", speaker={"state": "active"}))
+        self.assertIn("own speakers", self.bt("disconnect", "speaker", speaker={"state": "active"}))
 
     def test_disconnect_says_what_happened(self):
-        self.assertIn("came back", self.bt("disconnect", speaker={"back": 3}))
-        self.assertIn("still looks connected", self.bt("disconnect", speaker={"stuck": True}))
-        self.assertIn("already free", self.bt("disconnect", "speaker", speaker={"connected": False}))
+        self.assertIn("came back", self.bt("disconnect", "speaker", speaker={"back": 3}))
+        self.assertIn("still looks connected", self.bt("disconnect", "speaker", speaker={"stuck": True}))
+        self.assertIn("nothing to disconnect", self.bt("disconnect", "speaker", speaker={"connected": False}))
 
     def test_never_guesses(self):
-        second = [{"name": "Bar", "address": "00:00:00:00:00:06", "connected": True}]
+        # a laptop or a phone may accept sound too: it is still not a speaker
+        laptop = [{"name": "Laptop", "address": "00:00:00:00:00:06", "connected": True, "icon": "computer"}]
         for args, answer in ((("disconnect", "buds"), "matches several"), (("disconnect", "my phone"), "no paired audio"),
-                             (("connect", ""), "say which device"), (("pair", "buds"), "action must be one of")):
+                             (("connect", ""), "say which device"), (("disconnect", ""), "say which device"), (("pair", "buds"), "action must be one of")):
             self.assertIn(answer, self.bt(*args))
             self.assertEqual(self.asked(), [])
-        self.assertIn("say which device", self.bt("disconnect", extra=second))
-        self.assertIn("no Bluetooth audio device is connected", self.bt("disconnect", speaker={"connected": False}))
+        self.assertIn("no paired audio", self.bt("disconnect", "laptop", extra=laptop))
         self.assertEqual(self.asked(), [])
+
+    def test_paired_on_two_adapters(self):
+        twin = [{"name": "Speaker", "address": "00:00:00:00:00:01", "connected": True, "hci": "hci1"}]
+        self.assertIn("Speaker is disconnected", self.bt("disconnect", "speaker", speaker={"connected": False}, extra=twin))
+        self.assertEqual(self.asked(), ["/org/bluez/hci1/dev_00_00_00_00_00_01 org.bluez.Device1 Disconnect"])
 
     def test_connect(self):
         self.assertIn("Buds (00:03) is connected", self.bt("connect", "buds (00:03)"))

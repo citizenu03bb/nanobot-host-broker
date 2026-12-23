@@ -5,10 +5,13 @@ it, a phone can't use it. Nothing is configured per device: the list is read
 from BlueZ at each call (`busctl`, system D-Bus).
 
 The request may come from injected text, so the tool is narrow:
-- only devices the owner already paired, and only those that play audio: never
-  a phone, a keyboard or a mouse;
+- only devices the owner already paired, and only headphones and speakers
+  (they play audio, and say they are an audio device): never a phone, a
+  computer, a keyboard or a mouse;
+- the device is always named: "the one connected" could be another headset;
 - it connects and disconnects, it never pairs, trusts, blocks or forgets one;
-- no approval code: the worst case is music that stops, which one call undoes.
+- no approval code: the worst case is music that stops, here or for the person
+  whose phone was using the speaker.
 
     [plugins.bluetooth]
     exclude = ["Work headset"]      # optional: names this tool must not see
@@ -53,35 +56,35 @@ def devices(exclude: list[str]) -> list[dict]:
     """The paired audio devices: path, label, connected, playing. Connected ones first."""
     objects = (_bus("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects").get("data") or [{}])[0]
     hidden = {str(name).casefold() for name in exclude}
-    found = []
+    found: dict[str, dict] = {}
     for path, interfaces in objects.items():
         props = {k: v.get("data") for k, v in interfaces.get("org.bluez.Device1", {}).items()}
         name = " ".join(str(props.get("Alias") or props.get("Name") or "").split())[:60]
-        if not (props.get("Paired") and AUDIO_SINK in (props.get("UUIDs") or [])) or name.casefold() in hidden:
+        audio = AUDIO_SINK in (props.get("UUIDs") or []) and str(props.get("Icon") or "audio-").startswith("audio-")
+        if not (props.get("Paired") and audio) or name.casefold() in hidden:
             continue
         playing = any(p.startswith(path + "/") and t["org.bluez.MediaTransport1"].get("State", {}).get("data") == "active"
                       for p, t in objects.items() if "org.bluez.MediaTransport1" in t)
-        found.append({"path": path, "name": name, "end": str(props.get("Address", ""))[-5:],
-                      "connected": bool(props.get("Connected")), "playing": playing})
-    names = [d["name"].casefold() for d in found]
-    for d in found:     # two devices of the same model: the end of the address tells them apart
+        address = str(props.get("Address", ""))
+        if address not in found or props.get("Connected"):      # paired on two adapters: the one in use
+            found[address] = {"path": path, "name": name, "end": address[-5:],
+                              "connected": bool(props.get("Connected")), "playing": playing}
+    names = [d["name"].casefold() for d in found.values()]
+    for d in found.values():     # two devices of the same model: the end of the address tells them apart
         d["label"] = f"{d['name']} ({d['end']})" if names.count(d["name"].casefold()) > 1 else d["name"]
-    return sorted(found, key=lambda d: (not d["connected"], d["label"].casefold()))
+    return sorted(found.values(), key=lambda d: (not d["connected"], d["label"].casefold()))
 
 
 def describe(d: dict) -> str:
     return d["label"] + (": connected, playing" if d["playing"] else ": connected" if d["connected"] else ": not connected")
 
 
-def pick(found: list[dict], wanted: str, action: str) -> dict:
+def pick(found: list[dict], wanted: str) -> dict:
     wanted = " ".join(wanted.split()).casefold()
-    if wanted:
-        matches = ([d for d in found if d["label"].casefold() == wanted]
-                   or [d for d in found if wanted in d["label"].casefold()])
-        problem = f"no paired audio device is called {wanted!r}" if not matches else f"{wanted!r} matches several devices"
-    else:
-        matches = [d for d in found if d["connected"]] if action == "disconnect" else []
-        problem = "say which device" if matches or action == "connect" else "no Bluetooth audio device is connected"
+    matches = ([d for d in found if d["label"].casefold() == wanted]
+               or [d for d in found if wanted and wanted in d["label"].casefold()])
+    problem = ("say which device" if not wanted else f"{wanted!r} matches several devices" if matches
+               else f"no paired audio device is called {wanted!r}")
     if len(matches) == 1:
         return matches[0]
     raise BluetoothError(f"{problem}. " + "; ".join(map(describe, found)))
@@ -95,7 +98,7 @@ def register(broker, options: dict) -> None:
 
     def disconnect(d: dict) -> str:
         if not d["connected"]:
-            return f"{d['label']} is not connected to this computer: it is already free"
+            return f"{d['label']} is not connected to this computer: nothing to disconnect"
         _bus(d["path"], "org.bluez.Device1", "Disconnect", timeout=15)
         end = time.monotonic() + WATCH_S
         gone = False
@@ -112,7 +115,7 @@ def register(broker, options: dict) -> None:
                         "other phone is ready to connect")
         if not gone:
             raise BluetoothError(f"asked {d['label']} to disconnect, but it still looks connected")
-        return (f"{d['label']} is free: another phone or computer can connect to it now"
+        return (f"{d['label']} is disconnected from this computer, so another phone can connect to it"
                 + (". It was playing: that sound may go on through this computer's own speakers" if d["playing"] else ""))
 
     def connect(d: dict) -> str:
@@ -135,8 +138,8 @@ def register(broker, options: dict) -> None:
         "disconnect" (free it, so another phone can use it) or "connect" (take
         it back: this may cut off whoever is using it, so only when {owner}
         asks for exactly that).
-        device: its name, or a part of it. When empty, "disconnect" takes the
-        one that is connected. Relay the answer as it is.
+        device: its name, or a part of it; needed to disconnect or connect.
+        Relay the answer as it is.
         """
         action = action.strip().lower()
         if action not in ("list", "disconnect", "connect"):
@@ -147,7 +150,7 @@ def register(broker, options: dict) -> None:
                 return "no Bluetooth audio device is paired with this computer"
             if action == "list":
                 return "\n".join(f"- {describe(d)}" for d in found)
-            d = pick(found, device, action)
+            d = pick(found, device)
             return disconnect(d) if action == "disconnect" else connect(d)
         except BluetoothError as exc:
             return str(exc)
