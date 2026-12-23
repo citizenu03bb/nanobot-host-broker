@@ -59,6 +59,7 @@ greeting = "Hello"
 # [plugins.tv.devices]
 # living = { name = "Living Room TV", host = "192.168.1.20" }
 # box = { name = "TV box", host = "192.168.1.21", remote = true }
+# decoder = { type = "orange", name = "TV decoder", host = "192.168.1.22", mac = "00:11:22:33:44:55" }
 
 # [plugins.deepseek_search]
 # daily_cap = 30                 # paid searches a day; DEEPSEEK_API_KEY in env_file

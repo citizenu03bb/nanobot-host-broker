@@ -68,6 +68,7 @@ FALLBACK_SIDE_EFFECT_NAMES = frozenset({
     "tv_cast",
     "tv_control",
     "tv_open",
+    "tv_app",
     "tv_cast_file",
     "code_task_run",
     "code_task_discard",

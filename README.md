@@ -141,7 +141,7 @@ python -m hostbroker.turn_patch --remove
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
 | `file_send` | `file_list`, `file_send_request`, `file_send_confirm` | `dirs` allowlist in `[plugins.file_send]`; sends files up to 50 MB directly via Telegram `sendDocument`, with optional `adb` (LAN/Wi-Fi `adb push`) and `rclone` (private remote upload) fallbacks for larger files; every transfer needs a Telegram approval code |
-| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
+| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured, and `tv_app` with an Orange TV decoder) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 | `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui] @ git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
 | `gateway` | `gateway_uptime`, `gateway_restart` | systemd user session (`systemctl --user`, `systemd-run --user`); see [Gateway](#gateway) |
@@ -217,6 +217,31 @@ autoplay = { key = "DPAD_CENTER", delay = 12, times = 2 }
 ```
 
 The box can't report what is on screen, so the tools say a title "should be starting". `tv_control` without a device acts on the device last used.
+
+#### Orange TV decoder (France)
+
+A "Décodeur TV UHD" needs no pairing: it takes commands from any computer on the home network.
+
+```toml
+[plugins.tv.devices.decoder]
+type = "orange"
+name = "TV decoder"
+host = "192.168.1.22"
+mac = "00:11:22:33:44:55"      # recommended: nothing is sent to a box with another address
+
+[plugins.tv.devices.decoder.profiles.disneyplus]   # optional: the keys that pick a profile
+alice = ["RIGHT", "OK"]
+```
+
+`http://<host>:8080/remoteControl/cmd?operation=10` shows its state and its `macAddress`. `tv_cast` plays a video in its YouTube app and reports what the player says; `tv_app` opens YouTube or Disney+ and waits until the decoder confirms it. A Disney+ title can't be opened directly. `tv_control` adds `channel`, `channel_up`, `channel_down`, `power_on`, `power_off`, and the arrows, `ok` and `back`, which only work inside those apps: in Orange's own menus, a blind OK could rent a film. Mute is confirmed; the volume level is not reported. The YouTube part runs `hostbroker/helpers/yt_lounge.py` with catt's Python (`catt_python`).
+
+#### A computer that moves
+
+With `default_order = ["decoder", "box"]`, a request that names no device goes to the first one that answers, and `tv_devices` says which ones do. `default` is the fallback.
+
+#### Another kind of device
+
+The tools and their checks are in `hostbroker/plugins/tv.py`; each protocol is one driver in `hostbroker/media/`. A new one is a `Driver` subclass (`base.py`) that declares its `type`, `actions` and `features`, listed in `DRIVERS`.
 
 ### ComfyUI
 
