@@ -19,6 +19,9 @@ The remote has no password: this driver's limits are the only ones.
 - Arrows, OK and back only work inside the listed apps. In Orange's own menus
   a blind OK can rent a film.
 - There is no way to send an arbitrary key or operation.
+- Play, pause, forward and rewind are off on live TV unless `live_pause = true`:
+  right after a pause there, the decoder it was tried on stopped reacting to
+  its remote API (cause not established).
 
     decoder = { type = "orange", name = "Décodeur TV", host = "192.168.1.22", mac = "00:11:22:33:44:55" }
     [plugins.tv.devices.decoder.profiles.disneyplus]   # optional: keys that pick a profile
@@ -27,6 +30,7 @@ The remote has no password: this driver's limits are the only ones.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -122,6 +126,7 @@ class Orange(Driver):
                                      + ", ".join(k.upper() for k in NAV))
             self.profiles[app_key(name)] = {str(w).strip().lower(): [str(k).lower() for k in keys]
                                             for w, keys in table.items()}
+        self.live_pause = bool(dev.get("live_pause", False))
         self.profile_delay_s = float(dev.get("profile_delay", 6))
 
     def tag(self) -> str:
@@ -140,7 +145,7 @@ class Orange(Driver):
         except urllib.error.HTTPError as exc:
             exc.close()
             raise MediaError(f"{self.name} refused the request (HTTP {exc.code})") from exc
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise MediaError(f"{self.name} does not answer at {self.host}: it is unplugged or in deep standby, "
                              "or this computer is on another network") from exc
 
@@ -149,7 +154,7 @@ class Orange(Driver):
         try:
             result = json.loads(text)["result"]
             code, data = str(result["responseCode"]), result.get("data") or {}
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise MediaError(f"the device at {self.host} is not an Orange TV decoder") from exc
         if code != "0" or not isinstance(data, dict):
             raise MediaError(f"{self.name} refused the command (code {cap(code, 20)})")
@@ -179,12 +184,17 @@ class Orange(Driver):
             self._cmd(operation="01", key=KEYS.get(name) or DIGITS[name], mode=0)
 
     def _wait(self, test, seconds: float) -> dict | None:
-        """The first state that passes the test, or None after that many seconds."""
+        """The first state that passes the test, or None after that many seconds.
+
+        A key was just sent: a box busy with it may miss a poll."""
         end = time.monotonic() + seconds
         while True:
-            state = self._state()
-            if test(state):
-                return state
+            try:
+                state = self._state()
+                if test(state):
+                    return state
+            except MediaError:
+                pass
             if time.monotonic() >= end:
                 return None
             time.sleep(self.poll_s)
@@ -291,7 +301,11 @@ class Orange(Driver):
             return f"{label} is already open on {self.name}" + (
                 "; the profile was not changed" if who else "")
         if spec.get("dial"):
-            self._http(self.dial + spec["dial"], b"", {"Content-Type": "text/plain; charset=utf-8"}, timeout=15)
+            try:
+                self._http(self.dial + spec["dial"], b"", {"Content-Type": "text/plain; charset=utf-8"}, timeout=15)
+            except MediaError as exc:
+                raise MediaError(f"{self.name} answers, but did not open {label}: its screen may be frozen. "
+                                 "Its own remote, or unplugging it for 10 seconds, brings it back") from exc
         else:
             self._enter_channel(state, spec["channel"])
             # the channel shows as live TV, then as a promo page, then the app starts; still on
@@ -395,6 +409,9 @@ class Orange(Driver):
         live = state.get("playedMediaState") if state.get("osdContext") == "LIVE" else None
         if not app and not live:
             raise MediaError(f"nothing to {action}: {self.name} is {self._describe(state)}")
+        if live and not self.live_pause:
+            raise MediaError(f"{action} is switched off on live TV: it may have frozen a decoder. "
+                             "The TV's own remote can do it")
         if action in ("forward", "rewind"):
             self._press(action)
             return f"{action} key sent (a fast {action}, not a number of seconds)"

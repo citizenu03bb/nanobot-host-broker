@@ -27,7 +27,7 @@ def driver_types(dev: dict) -> list[str]:
     kinds = dev.get("type")
     if kinds:
         return [kinds] if isinstance(kinds, str) else [str(k) for k in kinds]
-    out = ["androidtv"] if dev.get("remote") else []
+    out = ["androidtv"] if dev.get("remote") and dev.get("host") else []   # the remote needs an address
     if dev.get("host") or (dev.get("name") and not dev.get("dlna")):
         out.append("cast")
     if dev.get("dlna"):

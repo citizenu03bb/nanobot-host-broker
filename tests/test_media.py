@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import unittest
@@ -214,8 +215,15 @@ class OrangeTests(Base):
         self.assertIn("Decoder is showing YouTube", call(b, "tv_control", action="status"))
         self.assertEqual(self.box.keys, [])
 
-    def test_live_tv(self):
+    def test_live_tv_is_not_paused_by_default(self):
         b = self.broker()
+        call(b, "tv_control", action="channel", value=2)
+        for action in ("pause", "play", "forward", "rewind"):
+            self.assertIn("switched off on live TV", call(b, "tv_control", action=action))
+        self.assertEqual(self.box.keys, [514])
+
+    def test_live_tv(self):
+        b = self.broker(dev="live_pause = true")
         self.assertIn("nothing to pause: Decoder is on its home screen", call(b, "tv_control", action="pause"))
         self.assertIn("not live TV", call(b, "tv_control", action="channel_up"))
         self.assertEqual(self.box.keys, [])
@@ -292,6 +300,8 @@ class OrangeTests(Base):
         for reply, text in ((("<html>router</html>",), "is not an Orange TV decoder"),
                             (('{"result": {"responseCode": "0", "data": {}}}',), "is not an Orange TV decoder"),
                             (("[]",), "is not an Orange TV decoder"),
+                            (('{"result": {"responseCode": "0", "data": []}}',), "is not an Orange TV decoder"),
+                            (("[" * 60_000,), "is not an Orange TV decoder"),
                             (('{"result": {"responseCode": "-22"}}',), "refused the command"),
                             (("", 302), "HTTP 302"), (("", 500), "HTTP 500")):
             self.box.bad_reply = reply
@@ -299,6 +309,42 @@ class OrangeTests(Base):
         self.box.server.shutdown()
         self.box.server.server_close()
         self.assertIn("does not answer at 127.0.0.1", call(b, "tv_control", action="mute"))
+
+    def test_a_missed_poll_after_a_key_is_not_a_failure(self):
+        b = self.broker()
+        press = self.box.press
+
+        def press_then_hiccup(key):
+            press(key)
+            self.box.bad_reply = ("", 500)
+            threading.Timer(0.1, lambda: setattr(self.box, "bad_reply", None)).start()
+
+        self.box.press = press_then_hiccup
+        self.box.context = "LIVE"
+        self.assertEqual(call(b, "tv_control", action="home"), "Decoder is on its home screen")
+
+    def test_a_device_that_is_not_http(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def banner():
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(1000)
+                    conn.sendall(b"SSH-2.0-something\r\n")
+            threading.Thread(target=banner, daemon=True).start()
+            dev = media.build_device("d", {"type": "orange", "host": "127.0.0.1", "port": server.getsockname()[1]}, {})
+            self.assertFalse(dev.reachable())
+
+    def test_title_links_go_to_a_box_that_answers(self):
+        atv = self.fake("atv", "ok")
+        b = self.broker(extra='''[plugins.tv.devices.box]
+            name = "Box"
+            host = "10.0.0.21"
+            remote = true
+            [plugins.tv.apps.x]
+            label = "X"
+            hosts = ["x.com"]''', top=f'default_order = ["decoder", "box"]\natv_python = "{atv}"')
+        with mock.patch("hostbroker.media.androidtv.answers", return_value=True):
+            self.assertIn("page sent to X on Box", call(b, "tv_open", url="https://x.com/"))
 
     def test_default_follows_the_network(self):
         b = self.broker(extra='[plugins.tv.devices.living]\nname = "Living"\nhost = "10.0.0.20"\nremote = true',
@@ -350,6 +396,7 @@ class CastTests(Base):
 
     def test_types(self):
         self.assertEqual(media.driver_types({"host": "h", "remote": True}), ["androidtv", "cast"])
+        self.assertEqual(media.driver_types({"name": "n", "remote": True}), ["cast"])
         self.assertEqual(media.driver_types({"name": "n", "dlna": "q"}), ["dlna"])
         self.assertEqual(media.driver_types({"type": ["androidtv"], "host": "h"}), ["androidtv"])
         for driver in media.DRIVERS.values():
@@ -402,6 +449,11 @@ class Lounge(unittest.TestCase):
         with mock.patch.object(player, "_bind", create=True), mock.patch("time.sleep"), \
                 mock.patch.object(player, "_post", return_value=""):
             self.assertEqual(player.now(), {})
+
+    def test_a_failed_look_after_a_command_is_not_a_refusal(self):
+        player = object.__new__(yt_lounge.Player)
+        with mock.patch.object(player, "now", create=True, side_effect=ConnectionError), mock.patch("time.sleep"):
+            self.assertEqual(player.wait(lambda e: True, 0.01), (False, {}))
 
     def test_parser(self):
         a = yt_lounge.parser().parse_args(["play", "--app", "u", "--start", "90", "--", "-bcdefghijk"])

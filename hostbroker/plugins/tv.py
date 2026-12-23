@@ -283,8 +283,11 @@ def register(broker, options: dict) -> None:
         """
         key = device.strip().lower()
         if not key:
-            here = usual() if default_order else ""
-            key = here if here in (*able("link"), *able("app")) else next(iter(able("link")), "")
+            boxes = able("link")
+            key = next((k for k in boxes if devices[k].reachable()), "") if default_order else ""
+            if not key:    # none is here: name the app TV that is, else the usual box
+                here = usual() if default_order else ""
+                key = here if here in able("app") else next(iter(boxes), "")
         if key not in able("link"):
             return (f"tv_open works only on: {', '.join(able('link')) or '(no Android TV box configured)'}"
                     + ("; on this device, tv_app opens the app itself, and the title is chosen there"

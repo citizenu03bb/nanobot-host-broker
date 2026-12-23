@@ -17,6 +17,7 @@ Standalone, for the tv plugin: it runs with catt's Python, which has casttube
 from __future__ import annotations
 
 import argparse
+import http.client
 import importlib
 import importlib.util
 import json
@@ -76,7 +77,7 @@ def now_playing(reply: str) -> dict:
 def clock(value) -> str:
     try:
         s = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "?"
     return f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}" if s >= 3600 else f"{s // 60}:{s % 60:02}"
 
@@ -86,6 +87,10 @@ def describe(event: dict) -> str:
         return "no video is open in YouTube"
     return (f"YouTube: {STATES.get(str(event.get('state')), 'busy')} https://youtu.be/{event['videoId']} "
             f"at {clock(event.get('currentTime'))} of {clock(event.get('duration'))}")
+
+
+ERRORS = (urllib.error.URLError, OSError, http.client.HTTPException, KeyError, IndexError, AttributeError,
+          TypeError, ValueError, OverflowError)
 
 
 class Player:
@@ -126,11 +131,17 @@ class Player:
 
     def wait(self, test, seconds: float) -> tuple[bool, dict]:
         end = time.monotonic() + seconds
+        event: dict = {}
         while True:
             time.sleep(1)
-            event = self.now()
-            if test(event) or time.monotonic() >= end:
-                return test(event), event
+            try:    # the command is already sent: a failed look at the state must not read as a refusal
+                event = self.now()
+                if test(event):
+                    return True, event
+            except ERRORS:
+                pass
+            if time.monotonic() >= end:
+                return False, event
 
 
 def original_audio(player: Player) -> int:
@@ -200,7 +211,7 @@ def act(args) -> int:
         target = max(0, int(target))
         player.send("seekTo", newTime=target)
         ok, event = player.wait(lambda e: abs(float(e.get("currentTime") or -99) - target) <= 10, 5)
-    print(describe(event) if ok else f"{args.cmd} sent, not confirmed. {describe(event)}")
+    print(describe(event) if ok else f"{args.cmd} sent, not confirmed. {describe(event) if event else 'The state is unknown'}")
     return 0
 
 
@@ -208,7 +219,7 @@ def main() -> int:
     args = parser().parse_args()
     try:
         return act(args)
-    except (urllib.error.URLError, OSError, KeyError, IndexError, AttributeError, ValueError) as exc:
+    except ERRORS as exc:
         # requests' errors are OSErrors; the others are a lounge reply casttube could not read.
         # Only the type: the message can hold a session token.
         print(f"YouTube did not accept the command ({type(exc).__name__})")
