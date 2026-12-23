@@ -92,6 +92,7 @@ class Orange(Driver):
     features = frozenset({"cast", "app"})
     pause_s = 1.0       # what the box needs before its state follows a key
     poll_s = 0.5
+    key_s = 0.4         # between two digits
     app_wait_s = 35.0   # Disney+ took 15 s, YouTube 10 s
 
     def __init__(self, key, dev, options):
@@ -226,6 +227,14 @@ class Orange(Driver):
             raise MediaError(f"home key sent, but {self.name} is still {self._describe(self._state())}")
         return there
 
+    def _enter_channel(self, state: dict, number: int) -> None:
+        if state.get("osdContext") not in ("LIVE", "HOMEPAGE"):
+            self._go_home(state)            # an app on screen would take the digits for itself
+            time.sleep(2 * self.pause_s)    # the home screen drops keys while it draws
+        for digit in str(number):
+            self._press(digit)
+            time.sleep(self.key_s)
+
     def _muted(self) -> bool | None:
         body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
                 's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
@@ -284,11 +293,11 @@ class Orange(Driver):
         if spec.get("dial"):
             self._http(self.dial + spec["dial"], b"", {"Content-Type": "text/plain; charset=utf-8"}, timeout=15)
         else:
-            if state.get("osdContext") != "LIVE":
-                self._go_home(state)    # an app on screen would take the digits for itself
-            for digit in str(spec["channel"]):
-                self._press(digit)
-                time.sleep(self.poll_s / 2)
+            self._enter_channel(state, spec["channel"])
+            # the channel shows as live TV, then as a promo page, then the app starts; still on
+            # live TV after 10 s, a digit was lost
+            if not self._wait(lambda s: s.get("osdContext") not in ("HOMEPAGE", "LIVE"), self.app_wait_s / 3):
+                self._enter_channel(self._state(), spec["channel"])
         if not self._wait(lambda s: self._app(s) == key, self.app_wait_s):
             raise MediaError(f"asked {self.name} to open {label}, but it is {self._describe(self._state())}")
         done = f"{label} is open on {self.name} (the decoder confirms it)"
@@ -366,11 +375,7 @@ class Orange(Driver):
     def _channel(self, state: dict, value: int) -> str:
         if not 1 <= value <= 999:
             raise MediaError("channel needs value = the channel number, 1 to 999")
-        if state.get("osdContext") != "LIVE":
-            self._go_home(state)
-        for digit in str(value):
-            self._press(digit)
-            time.sleep(self.poll_s / 2)
+        self._enter_channel(state, value)
         time.sleep(4 * self.pause_s)
         return f"channel {value} entered; {self.name} is {self._describe(self._state())}"
 

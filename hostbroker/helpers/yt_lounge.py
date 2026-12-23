@@ -17,6 +17,7 @@ Standalone, for the tv plugin: it runs with catt's Python, which has casttube
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import json
 import re
@@ -89,26 +90,39 @@ def describe(event: dict) -> str:
 
 class Player:
     def __init__(self, screen_id: str):
-        from casttube import YouTubeSession as lounge
+        # by name: casttube/__init__.py hides this module behind the class of the same name
+        lounge = importlib.import_module("casttube.YouTubeSession")
         self.api = lounge
         self.session = lounge.YouTubeSession(screen_id)
 
+    def _bind(self) -> None:
+        """A fresh session: one goes stale after ~30 s, and a new one is sent the current state."""
+        self.session._bind() if self.session.in_session else self.session._start_session()
+
     def _post(self, data: dict | None = None, **params) -> str:
         s, api = self.session, self.api
-        # a session goes stale after ~30 s, and a new bind also returns the current state
-        s._bind() if s.in_session else s._start_session()
         return s._do_post(api.BIND_URL, data=s._format_session_params(data) if data else None,
                           headers={api.LOUNGE_ID_HEADER: s._lounge_token}, session_request=True,
                           params={api.SID: s._sid, api.GSESSIONID: s._gsession_id, api.VER: 8, api.CVER: 1,
                                   api.RID: s._rid, **params}).text
 
     def send(self, command: str, **args) -> None:
+        self._bind()
         self._post({"__sc": command, "count": 1, **{f"_{k}": v for k, v in args.items()}})
 
     def now(self) -> dict:
+        """The video open in the player. Its state follows the session by a second or so, so an
+        empty answer is asked again before it counts as "no video"."""
         api = self.api
-        return now_playing(self._post(**{"RID": "rpc", api.TYPE: "xmlhttp", api.AID: 5, api.CI: 1, "t": 1,
-                                         **api.BIND_DATA}))
+        self._bind()
+        for i in range(6):
+            if i:
+                time.sleep(0.5)
+            event = now_playing(self._post(**{"RID": "rpc", api.TYPE: "xmlhttp", api.AID: 0, api.CI: 1, "t": 1,
+                                              **api.BIND_DATA}))
+            if event:
+                return event
+        return {}
 
     def wait(self, test, seconds: float) -> tuple[bool, dict]:
         end = time.monotonic() + seconds

@@ -7,9 +7,11 @@ import http.server
 import json
 import os
 import re
+import subprocess
 import threading
 import unittest
 import urllib.parse
+from pathlib import Path
 from unittest import mock
 
 from test_hostbroker import Base, call  # noqa: F401 (puts the repo on sys.path)
@@ -19,6 +21,7 @@ from hostbroker.helpers import yt_lounge  # noqa: E402
 from hostbroker.loader import build  # noqa: E402
 from hostbroker.media import orange  # noqa: E402
 
+CATT_PYTHON = Path.home() / ".local/share/uv/tools/catt/bin/python"
 MAC = "00:11:22:33:44:55"
 DIAL = '<service><name>YouTube</name><state>{}</state><additionalData>{}</additionalData></service>'
 
@@ -32,6 +35,7 @@ class Box:
         self.launched: list[str] = []
         self.digits = ""
         self.stuck = False      # takes keys, does nothing
+        self.drop = 0           # number of digits still to lose
         self.bad_reply = None
         box = self
 
@@ -87,6 +91,8 @@ class Box:
             self.standby = "0" if self.standby == "1" else "1"
         elif key == 164 and self.context == "LIVE":
             self.media = "PAUSE" if self.media == "PLAY" else "PLAY"
+        elif 512 <= key <= 521 and self.drop:
+            self.drop -= 1
         elif 512 <= key <= 521:
             self.digits += str(key - 512)
             self.context, self.media = ("DisneyPlus", "NA") if self.digits.endswith("68") else ("LIVE", "PLAY")
@@ -98,7 +104,7 @@ class OrangeTests(Base):
         self.box = Box()
         self.log = self.tmp / "argv.log"
         self.python = self.fake("catt-python", "YouTube: playing https://youtu.be/abcdefghijk at 0:01 of 0:19")
-        for name in ("pause_s", "poll_s"):
+        for name in ("pause_s", "poll_s", "key_s"):
             patch = mock.patch.object(orange.Orange, name, 0.01)
             patch.start()
             self.addCleanup(patch.stop)
@@ -150,6 +156,11 @@ class OrangeTests(Base):
         self.assertEqual(self.box.keys, [139, 518, 520])    # home first, or the app gets the digits
         self.assertIn("already open", call(b, "tv_app", app="disney plus"))
         self.assertEqual(len(self.box.keys), 3)
+
+    def test_a_lost_digit_is_entered_again(self):
+        self.box.drop = 1
+        self.assertIn("Disney+ is open", call(self.broker(), "tv_app", app="disneyplus"))
+        self.assertEqual(self.box.keys, [518, 520, 518, 520])
 
     def test_profile_keys(self):
         b = self.broker(extra='[plugins.tv.devices.decoder.profiles.disneyplus]\nAlice = ["RIGHT", "OK"]')
@@ -373,6 +384,24 @@ class Lounge(unittest.TestCase):
         with mock.patch.object(yt_lounge, "dial", return_value=DIAL.format("stopped", "")), \
                 self.assertRaises(SystemExit):
             yt_lounge.screen("http://box/apps/YouTube", launch=False)
+
+    @unittest.skipUnless(CATT_PYTHON.exists(), "catt is not installed")
+    def test_casttube_has_what_the_player_uses(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import yt_lounge; p = yt_lounge.Player('x'); a = p.api; "
+                "[getattr(a, n) for n in 'BIND_URL LOUNGE_ID_HEADER SID GSESSIONID VER CVER RID TYPE AID CI BIND_DATA'.split()]; "
+                "[getattr(p.session, n) for n in '_bind _start_session _do_post _format_session_params in_session'.split()]")
+        subprocess.run([str(CATT_PYTHON), "-I", "-c", code, os.path.dirname(yt_lounge.__file__)], check=True, timeout=30)
+
+    def test_state_that_comes_late(self):
+        player = object.__new__(yt_lounge.Player)
+        player.api = mock.Mock(TYPE="TYPE", AID="AID", CI="CI", BIND_DATA={})
+        with mock.patch.object(player, "_bind", create=True) as bind, mock.patch("time.sleep"), \
+                mock.patch.object(player, "_post", side_effect=["", '[["nowPlaying",{}]]', self.REPLY]):
+            self.assertEqual(player.now()["state"], "1")
+        bind.assert_called_once()
+        with mock.patch.object(player, "_bind", create=True), mock.patch("time.sleep"), \
+                mock.patch.object(player, "_post", return_value=""):
+            self.assertEqual(player.now(), {})
 
     def test_parser(self):
         a = yt_lounge.parser().parse_args(["play", "--app", "u", "--start", "90", "--", "-bcdefghijk"])
