@@ -175,21 +175,25 @@ def register(broker, options: dict) -> None:
     def able(feature: str) -> list[str]:
         return [k for k, d in devices.items() if d.has(feature)]
 
-    def usual() -> str:
-        """The device meant when none is named; "" when several could be."""
-        for key in default_order or ([default] if devices.discovery and default else []):
+    def usual(waking: bool = False) -> str:
+        """The device meant when none is named; "" when several could be.
+
+        waking: the request is to turn it on, so the one that is silent may well be meant."""
+        order = default_order or ([default] if devices.discovery and default else [])
+        for key in order:
             if devices.answers(key):
                 return key
-        if asleep := next((k for k in default_order or [default] if devices.expected(k)), ""):
-            return asleep       # it lives here: the one meant, even if it has to be woken up
+        asleep = next((k for k in order if devices.expected(k)), "")
+        if asleep and waking:
+            return asleep
         if devices.discovery:
             here = devices.here()
-            if not here:
+            if not here and not asleep:
                 devices.look()
                 here = devices.here()
             if here:
                 return here[0] if len(here) == 1 else ""
-        return next((k for k in default_order if not devices.away(k)), default)
+        return asleep or next((k for k in (default, *order) if k and not devices.away(k)), default)
 
     def current() -> str:
         """The device last used, unless it is known to be out of reach."""
@@ -278,7 +282,7 @@ def register(broker, options: dict) -> None:
         what was confirmed and what was only sent: tell {owner} the same.
         """
         action = action.strip().lower()
-        key, problem = pick(device, current)
+        key, problem = pick(device, lambda: usual(waking=True) if action == "power_on" else current())
         if not key:
             return problem
         if action not in ACTIONS:
@@ -475,8 +479,8 @@ def register(broker, options: dict) -> None:
             answering = devices.answering(devices)
         here = [k for k in devices.found if answering[k]]
         order = default_order or [default]
-        chosen = (next((k for k in order if answering.get(k)), "") or next((k for k in order if devices.expected(k)), "")
-                  or (here[0] if len(here) == 1 else default))
+        chosen = (next((k for k in order if answering.get(k)), "") or (here[0] if len(here) == 1 else "")
+                  or next((k for k in order if devices.expected(k)), default))
         lines = [f"this computer is on: {devices.net.name or 'an unknown network'}"] if devices.discovery else []
         for k, d in devices.items():
             tags = (["default"] if k == chosen else []) + d.tags()

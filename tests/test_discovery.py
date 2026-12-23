@@ -153,6 +153,11 @@ class DiscoveryTests(Base):
         self.assertIn("Decoder does not answer", call(b, "tv_control", action="power_on"))
         self.assertIn("- decoder: Decoder (default", call(b, "tv_devices"))
         self.assertEqual(self.scans, 0)
+        self.air = POP          # another player is on: it is meant, except to turn the TV on
+        call(b, "tv_discover")
+        self.assertIn("ok", call(b, "tv_control", action="pause"))
+        self.assertIn("- freebox-player-pop: freebox-player-pop (default", call(b, "tv_devices"))
+        self.assertIn("Decoder does not answer", call(b, "tv_control", action="power_on"))
 
     def test_several_tvs_ask_which(self):
         self.air = POP + CAST

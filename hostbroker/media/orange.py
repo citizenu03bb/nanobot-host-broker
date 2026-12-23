@@ -171,7 +171,7 @@ class Orange(Driver):
             exc.close()
             raise MediaError(f"{self.name} refused the request (HTTP {exc.code})") from exc
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            raise NoAnswer(f"{self.name} does not answer at {self.host}: it is in deep standby"
+            raise NoAnswer(f"{self.name} does not answer at {self.host}: it may be in deep standby"
                            + (" (tv_control power_on wakes it)" if self.mac else "")
                            + ", unplugged, or on another network") from exc
 

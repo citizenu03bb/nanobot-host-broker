@@ -236,7 +236,7 @@ alice = ["RIGHT", "OK"]
 
 `http://<host>:8080/remoteControl/cmd?operation=10` shows its state and its `macAddress`. `tv_cast` plays a video in its YouTube app and reports what the player says; `tv_app` opens YouTube or Disney+ and waits until the decoder confirms it. A Disney+ title can't be opened directly. `tv_control` adds `channel`, `channel_up`, `channel_down`, `power_on`, `power_off`, and the arrows, `ok` and `back`, which only work inside those apps: in Orange's own menus, a blind OK could rent a film. Mute is confirmed; the volume level is not reported. Play and pause are off on live TV unless `live_pause = true`: a decoder froze right after one. `power_off`, then `power_on`, brought it back without unplugging it. The YouTube part runs `hostbroker/helpers/yt_lounge.py` with catt's Python (`catt_python`).
 
-After a while in standby the decoder leaves the network and no key reaches it. With its `mac` in the config, `power_on` first wakes it with a Wake-on-LAN signal (about 10 s), then presses the power key.
+After a while in standby the decoder leaves the network and no key reaches it. With its `mac` in the config, `power_on` first wakes it with a Wake-on-LAN signal (about 10 s), then presses the power key. Give it its `network` too, so that nothing is sent when this computer is elsewhere.
 
 #### A computer that moves
 
