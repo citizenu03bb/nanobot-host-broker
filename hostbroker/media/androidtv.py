@@ -15,7 +15,7 @@ KEYS = {"play": "MEDIA_PLAY", "pause": "MEDIA_PAUSE", "stop": "MEDIA_STOP",
 class AndroidTV(Driver):
     type = "androidtv"
     label = "Android TV"
-    actions = frozenset({*KEYS, "volume_up", "volume_down", "mute", "unmute", "status"})
+    actions = frozenset({*KEYS, "volume_up", "volume_down", "mute", "unmute", "status", "power_on", "power_off"})
     features = frozenset({"link"})
 
     def __init__(self, key, dev, options):
@@ -57,6 +57,9 @@ class AndroidTV(Driver):
                 name = "VOLUME_UP" if action == "volume_up" else "VOLUME_DOWN"
                 self._remote("key", name, opts=["--times", str(step)])
                 return f"ok ({name} x{step})"
+            if action in ("power_on", "power_off"):
+                state = self._remote("power", opts=["--state", action.removeprefix("power_")], timeout=60)
+                return f"{self.name} is {cap(state, 200)}"
             return cap(self._remote("mute", opts=["--state", action]) or "ok", 400)
         except MediaError as exc:
             raise MediaError(f"failed: {cap(str(exc), 400)}") from exc

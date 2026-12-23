@@ -13,6 +13,8 @@ environment, so androidtvremote2 and its protobuf stay out of nanobot's:
                                a remote key: MEDIA_PLAY, MEDIA_PAUSE, HOME, VOLUME_UP...
     mute   --host IP --state mute|unmute
                                mute/unmute via VOLUME_MUTE (idempotent if the TV reports mute state)
+    power  --host IP --state on|off
+                               POWER only if the TV is not already so, then the state it reports
     link   --host IP [--press KEY --delay S --times N] -- URL
                                open an app link (the app that handles it opens it), then
                                press KEY N times on the same connection, S seconds later
@@ -76,6 +78,47 @@ async def connected(args) -> AndroidTVRemote:
     except (CannotConnect, ConnectionClosed, asyncio.TimeoutError) as exc:
         raise SystemExit(f"cannot reach the TV at {args.host}: {exc or type(exc).__name__}")
     return remote
+
+
+async def says(remote: AndroidTVRemote, on: bool, seconds: int) -> bool:
+    """Whether the TV reports that state within that many seconds."""
+    for _ in range(seconds * 4):
+        await asyncio.sleep(0.25)
+        if remote.is_on == on:
+            return True
+    return False
+
+
+async def power(args) -> int:
+    """POWER is a toggle, so it is pressed once at most, and only when the TV says it is needed."""
+    want, state = args.state == "on", {True: "on", False: "in standby"}
+    remote = await connected(args)
+    try:
+        await asyncio.sleep(0.5)
+        if remote.is_on == want:
+            print(f"already {state[want]}")
+            return 0
+        remote.send_key_command("POWER")
+        if await says(remote, want, args.wait):
+            print(state[want])
+            return 0
+    finally:
+        remote.disconnect()
+    # a TV may drop its connections as it goes to sleep or wakes: ask on a new one. The key itself
+    # may have been lost with the connection (the library does not tell), and is not pressed again:
+    # on a TV that is only slow, that would undo it
+    try:
+        remote = await connected(args)
+    except SystemExit as exc:
+        raise SystemExit(f"tried the power key, not confirmed: {exc}")
+    try:
+        if not await says(remote, want, args.wait):
+            raise SystemExit(f"tried the power key, but the TV still says it is {state[not want]}. The key may not "
+                             "have reached it, or the TV is slow: look at its status before trying again")
+        print(state[want])
+        return 0
+    finally:
+        remote.disconnect()
 
 
 async def act(args) -> int:
@@ -150,6 +193,10 @@ def parser() -> argparse.ArgumentParser:
     m = sub.add_parser("mute")
     m.add_argument("--host", required=True)
     m.add_argument("--state", choices=("mute", "unmute"), required=True)
+    p = sub.add_parser("power")
+    p.add_argument("--host", required=True)
+    p.add_argument("--state", choices=("on", "off"), required=True)
+    p.add_argument("--wait", type=int, default=6, help="seconds the TV gets to report the change, twice")
     ln = sub.add_parser("link")
     ln.add_argument("--host", required=True)
     ln.add_argument("--press", default="")
@@ -163,6 +210,8 @@ def main() -> int:
     args = parser().parse_args()
     if args.cmd == "pair":
         return asyncio.run(pair(args))
+    if args.cmd == "power":
+        return asyncio.run(power(args))
     return asyncio.run(act(args))
 
 

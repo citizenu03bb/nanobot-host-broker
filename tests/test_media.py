@@ -3,13 +3,19 @@ fake catt and helper interpreters that record their arguments."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import http.server
+import importlib
+import io
 import json
 import os
 import re
 import socket
 import subprocess
+import sys
 import threading
+import types
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -316,6 +322,19 @@ class OrangeTests(Base):
         with mock.patch("hostbroker.media.orange.Orange._wait", return_value=None):
             self.assertIn("power_off, then power_on", call(self.broker(), "tv_control", action="home"))
 
+    def test_android_tv_power(self):
+        for out, answer in (("in standby", "Box is in standby"), ("already in standby", "Box is already in standby")):
+            box = media.build_device("box", {"name": "Box", "host": "10.0.0.21", "remote": True},
+                                     {"atv_python": str(self.fake("atv", out))})
+            self.assertEqual(box.control("power_off"), answer)
+        box = media.build_device("box", {"name": "Box", "host": "10.0.0.21", "remote": True},
+                                 {"atv_python": str(self.fake("atv", "tried the power key, but no", 1))})
+        with self.assertRaisesRegex(media.base.MediaError, "tried the power key, but no"):
+            box.control("power_on")
+        cast_only = media.build_device("s", {"name": "S", "host": "10.0.0.22"}, {})
+        with self.assertRaisesRegex(media.base.MediaError, "not supported"):
+            cast_only.control("power_off")
+
     def test_a_missed_poll_after_a_key_is_not_a_failure(self):
         b = self.broker()
         press = self.box.press
@@ -465,6 +484,72 @@ class Lounge(unittest.TestCase):
         a = yt_lounge.parser().parse_args(["play", "--app", "u", "--start", "90", "--", "-bcdefghijk"])
         self.assertEqual((a.cmd, a.start, a.video_id), ("play", 90, "-bcdefghijk"))
         self.assertEqual(yt_lounge.parser().parse_args(["skip", "--app", "u", "--", "-30"]).seconds, -30)
+
+
+class FakeRemote:
+    """The remote library, on a TV that reacts to POWER the way `mode` says."""
+
+    on, mode, keys = True, "reports", 0
+
+    def __init__(self, *_args, **_kwargs):
+        self.is_on = None
+
+    async def async_connect(self):
+        if self.mode == "vanishes" and FakeRemote.keys:
+            raise OSError("no route")
+        self.is_on = FakeRemote.on
+
+    def send_key_command(self, name):
+        assert name == "POWER"
+        FakeRemote.keys += 1
+        if self.mode != "ignores":
+            FakeRemote.on = not FakeRemote.on
+        if self.mode == "reports":
+            self.is_on = FakeRemote.on
+
+    def disconnect(self):
+        self.is_on = None
+
+
+class AndroidTVPowerTests(Base):
+    def power(self, on: bool, state: str, mode: str = "reports"):
+        """(what the helper says, its exit text, number of POWER presses)"""
+        lib = types.SimpleNamespace(AndroidTVRemote=FakeRemote, CannotConnect=OSError,
+                                    ConnectionClosed=ConnectionError, InvalidAuth=PermissionError)
+        FakeRemote.on, FakeRemote.mode, FakeRemote.keys = on, mode, 0
+        (self.tmp / "cert.pem").write_text("x")
+        out, sleep = io.StringIO(), asyncio.sleep
+        with mock.patch.dict(sys.modules, {"androidtvremote2": lib}):
+            sys.modules.pop("hostbroker.helpers.atv_remote", None)
+            helper = importlib.import_module("hostbroker.helpers.atv_remote")
+            argv = ["x", "--cert-dir", str(self.tmp), "power", "--host", "h", "--state", state, "--wait", "1"]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    mock.patch.object(helper.asyncio, "sleep", lambda _s: sleep(0)):
+                try:
+                    helper.main()
+                    error = ""
+                except SystemExit as exc:
+                    error = str(exc)
+        sys.modules.pop("hostbroker.helpers.atv_remote", None)
+        return out.getvalue().strip(), error, FakeRemote.keys
+
+    def test_presses_only_when_needed(self):
+        self.assertEqual(self.power(True, "off"), ("in standby", "", 1))
+        self.assertEqual(self.power(False, "on"), ("on", "", 1))
+        self.assertEqual(self.power(False, "off"), ("already in standby", "", 0))
+        self.assertEqual(self.power(True, "on"), ("already on", "", 0))
+
+    def test_state_read_again_on_a_new_connection(self):
+        self.assertEqual(self.power(True, "off", "drops"), ("in standby", "", 1))
+
+    def test_never_claims_what_the_tv_did_not_say(self):
+        out, error, keys = self.power(True, "off", "ignores")
+        self.assertEqual((out, keys), ("", 1))
+        self.assertIn("still says it is on", error)
+        self.assertIn("status before trying again", error)
+        out, error, keys = self.power(True, "off", "vanishes")
+        self.assertEqual((out, keys), ("", 1))
+        self.assertIn("not confirmed: cannot reach the TV", error)
 
 
 if __name__ == "__main__":

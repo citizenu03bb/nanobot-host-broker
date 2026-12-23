@@ -242,10 +242,11 @@ def register(broker, options: dict) -> None:
         Chromecast/DLNA), "seek" (value = position in seconds),
         "forward" / "rewind" (value = seconds, default 30), "original_audio"
         (switch the YouTube video playing to its original language; tv_cast
-        already does it). On an Orange TV decoder also: "channel" (value =
-        channel number), "channel_up", "channel_down", "power_on",
-        "power_off", and inside an app "up", "down", "left", "right" (value =
-        presses), "ok", "back".
+        already does it). On an Android TV box and an Orange TV decoder also:
+        "power_on", "power_off" (standby). On an Orange TV decoder also:
+        "channel" (value = channel number), "channel_up", "channel_down", and
+        inside an app "up", "down", "left", "right" (value = presses), "ok",
+        "back".
         device: which one; when empty, the device last used by tv_cast,
         tv_cast_file, tv_open or tv_app (else the default one). A device
         refuses the actions it can't do and lists the others. The answer says
