@@ -141,7 +141,7 @@ python -m hostbroker.turn_patch --remove
 | `github` | `github_digest`, `github_read` | `gh` logged in; read-only commands only; option `owner` |
 | `capture` | `capture_inboxes`, `capture`, `capture_read` | inboxes in `<config_dir>/capture.json` (`{"name": "~/notes/inbox.md"}`); append-only writes and read-only triage reads |
 | `file_send` | `file_list`, `file_send_request`, `file_send_confirm` | `dirs` allowlist in `[plugins.file_send]`; sends files up to 50 MB directly via Telegram `sendDocument`, with optional `adb` (LAN/Wi-Fi `adb push`) and `rclone` (private remote upload) fallbacks for larger files; every transfer needs a Telegram approval code |
-| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured, and `tv_app` with an Orange TV decoder) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
+| `tv` | `tv_cast`, `tv_control`, `tv_open`, `tv_devices` (plus `tv_media`, `tv_cast_file` when DLNA local files are configured, `tv_app` with an Orange TV decoder, and `tv_discover`, `tv_pair` with `discover = true`) | `catt`; for `tv_open`, an Android TV box paired once; for local DLNA playback, `dleyna-renderer` + `python3-gi` (see [TV](#tv)) |
 | `bluetooth` | `bluetooth_audio` | BlueZ and `busctl` (systemd); lists the paired headphones and speakers, frees one for another phone, or takes it back. Nothing to configure per device; option `exclude`. It never pairs or forgets a device |
 | `deepseek_search` | `web_search_deepseek` | a DeepSeek API key in `DEEPSEEK_API_KEY` (environment or `env_file`); option `daily_cap` (default 30) |
 | `comfyui` | `image_request`, `image_generate` | optional extra `pip install "nanobot-host-broker[comfyui] @ git+https://github.com/citizenu03bb/nanobot-host-broker@v0.2.0"` (`httpx`, `pillow`) and a local ComfyUI workflow JSON; see [ComfyUI](#comfyui) |
@@ -240,9 +240,17 @@ alice = ["RIGHT", "OK"]
 
 With `default_order = ["decoder", "box"]`, a request that names no device goes to the first one that answers, and `tv_devices` says which ones do. `default` is the fallback.
 
+#### On any network: discovery
+
+With `discover = true`, `tv_discover` looks for the devices of the network this computer is on (mDNS through `avahi-browse`, and UPnP), and the other tools can use them at once: Android TV boxes and Chromecasts, Orange decoders, Freebox players. When no known device answers, the tools look by themselves. Nothing needs to be written in the config, and there is no approval step: whoever can talk to your agent can then use any TV on the network this computer joins.
+
+Found devices are kept in `<state_dir>/tv-found.json`, per network (the router's MAC address), so they are only offered where they were seen, and they are followed when their address changes. A configured device can name its `network` too (the start of the wifi's name, or the router's MAC address): elsewhere nothing is sent to it, even if something answers at its address.
+
+`tv_pair` gives a TV the code it asks for: an Android TV shows one the first time; a Freebox Révolution, Delta or One has a fixed 8-digit code in its settings (Réglages > Système > Informations). The Freebox driver was written from public descriptions and not tried on a player; the Freebox Pop and Mini 4K are Android TV boxes. A guest wifi often keeps devices apart: nothing is found there.
+
 #### Another kind of device
 
-The tools and their checks are in `hostbroker/plugins/tv.py`; each protocol is one driver in `hostbroker/media/`. A new one is a `Driver` subclass (`base.py`) that declares its `type`, `actions` and `features`, listed in `DRIVERS`.
+The tools and their checks are in `hostbroker/plugins/tv.py`; each protocol is one driver in `hostbroker/media/`. A new one is a `Driver` subclass (`base.py`) that declares its `type`, `actions` and `features`, listed in `DRIVERS`. To be discovered, it also names the mDNS services it listens to and implements `recognise`.
 
 ### ComfyUI
 

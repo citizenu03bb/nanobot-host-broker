@@ -9,6 +9,8 @@ environment, so androidtvremote2 and its protobuf stay out of nanobot's:
     ~/.local/share/hostbroker-atv/bin/python -I atv_remote.py --cert-dir DIR pair --host IP
 
     pair   --host IP           once, by the owner in a terminal: the TV shows a code
+    pair-code --host IP        the same for a program: prints "ready" once the TV shows the
+                               code, reads codes on stdin, prints "paired" or "wrong code"
     key    --host IP [--times N --interval S] -- NAME
                                a remote key: MEDIA_PLAY, MEDIA_PAUSE, HOME, VOLUME_UP...
     mute   --host IP --state mute|unmute
@@ -64,6 +66,38 @@ async def pair(args) -> int:
         except ConnectionClosed:
             print("The TV closed the pairing; run pair again.")
             return 1
+    return 1
+
+
+async def pair_code(args) -> int:
+    """Three tries, five minutes. Every answer is one line."""
+    try:
+        remote = remote_for(args)
+        if await remote.async_generate_cert_if_missing():
+            for name in ("cert.pem", "key.pem"):
+                os.chmod(Path(args.cert_dir).expanduser() / name, 0o600)
+        await asyncio.wait_for(remote.async_start_pairing(), timeout=20)
+    except (CannotConnect, ConnectionClosed, asyncio.TimeoutError) as exc:
+        print(f"cannot reach the TV at {args.host}: {exc or type(exc).__name__}", flush=True)
+        return 1
+    print("ready", flush=True)
+    codes = asyncio.StreamReader()
+    await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(codes), sys.stdin)
+    try:
+        for _ in range(3):
+            code = (await asyncio.wait_for(codes.readline(), timeout=300)).decode().strip()
+            if not code:
+                return 1
+            try:
+                await remote.async_finish_pairing(code)
+                print("paired", flush=True)
+                return 0
+            except InvalidAuth:
+                print("wrong code", flush=True)
+    except (ConnectionClosed, asyncio.TimeoutError):
+        print("the TV closed the pairing", flush=True)
+    finally:
+        remote.disconnect()
     return 1
 
 
@@ -183,7 +217,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--client-name", default=f"nanobot ({socket.gethostname()})",
                     help="the name the TV shows for this remote")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("pair", "status"):
+    for name in ("pair", "pair-code", "status"):
         sub.add_parser(name).add_argument("--host", required=True)
     k = sub.add_parser("key")
     k.add_argument("--host", required=True)
@@ -210,6 +244,8 @@ def main() -> int:
     args = parser().parse_args()
     if args.cmd == "pair":
         return asyncio.run(pair(args))
+    if args.cmd == "pair-code":
+        return asyncio.run(pair_code(args))
     if args.cmd == "power":
         return asyncio.run(power(args))
     return asyncio.run(act(args))

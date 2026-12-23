@@ -92,6 +92,18 @@ def _mac(value) -> str:
 
 class Orange(Driver):
     type = "orange"
+
+    @classmethod
+    def recognise(cls, seen):
+        if seen.how != "upnp" or not re.match(r"d[ée]codeur tv", seen.name, re.I):
+            return None
+        try:
+            state = cls("found", {"host": seen.host}, {})._state(timeout=2)
+        except MediaError:
+            return None
+        mac = str(state.get("macAddress", ""))
+        return {"name": "Décodeur TV Orange", **({"mac": mac, "id": _mac(mac)} if len(_mac(mac)) == 12 else {})}
+
     label = "Orange TV"
     actions = frozenset({"play", "pause", "stop", "status", "home", "mute", "unmute", "volume_up", "volume_down",
                          "seek", "forward", "rewind", "original_audio", "channel", "channel_up", "channel_down",

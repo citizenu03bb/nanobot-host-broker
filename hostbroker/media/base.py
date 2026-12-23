@@ -42,11 +42,24 @@ class Driver:
     label = ""                              # shown to the agent
     actions: frozenset[str] = frozenset()   # the tv_control actions it carries out
     features: frozenset[str] = frozenset()  # "cast" (video link), "link" (title page), "app", "file"
+    # How it is found on a network (discover.py):
+    mdns: tuple[str, ...] = ()              # the mDNS services it announces
+    names: tuple[str, ...] = ()             # the names an internet box gives it
+    unless: frozenset[str] = frozenset()    # better protocols: not used on a device that speaks one
 
     def __init__(self, key: str, dev: dict, options: dict):
         self.key, self.dev, self.options = key, dev, options
         self.name = str(dev.get("name", key))
         self.host = str(dev.get("host") or "")
+
+    @classmethod
+    def recognise(cls, seen) -> dict | None:
+        """The config (name, id...) of a device heard on the network, if this driver can drive it."""
+        return None
+
+    def pair(self, code: str) -> str:
+        """Use the code the device shows; with no code, make it show one if that takes a request."""
+        raise MediaError(f"{self.name} needs no code")
 
     def tag(self) -> str:
         """What tv_devices says about it, besides the name ("" = nothing to add)."""

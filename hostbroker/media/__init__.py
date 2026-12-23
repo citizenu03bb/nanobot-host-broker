@@ -12,9 +12,10 @@ from hostbroker.media.androidtv import AndroidTV
 from hostbroker.media.base import ACTIONS, Device, Driver, MediaError
 from hostbroker.media.cast import Cast
 from hostbroker.media.dlna import Dlna
+from hostbroker.media.freebox import Freebox
 from hostbroker.media.orange import Orange
 
-DRIVERS: dict[str, type[Driver]] = {d.type: d for d in (AndroidTV, Cast, Dlna, Orange)}
+DRIVERS: dict[str, type[Driver]] = {d.type: d for d in (AndroidTV, Cast, Dlna, Orange, Freebox)}
 
 
 def driver_types(dev: dict) -> list[str]:

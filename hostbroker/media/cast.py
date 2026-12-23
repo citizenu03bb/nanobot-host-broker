@@ -19,6 +19,15 @@ class Cast(Driver):
     actions = frozenset({*SIMPLE, "volume", "volume_up", "volume_down", "seek", "forward", "rewind", "original_audio"})
     features = frozenset({"cast"})
 
+    mdns = ("_googlecast._tcp",)
+
+    @classmethod
+    def recognise(cls, seen):
+        # a group of speakers has its own port, which an address alone does not reach
+        if seen.service != cls.mdns[0] or seen.port != 8009:
+            return None
+        return {"name": seen.info.get("fn") or seen.model or seen.name, "id": seen.info.get("id", "")}
+
     def __init__(self, key, dev, options):
         super().__init__(key, dev, options)
         self.catt = path_option(options.get("catt"), shutil.which("catt") or "~/.local/bin/catt")

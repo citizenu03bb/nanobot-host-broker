@@ -295,6 +295,18 @@ when_tainted = "allow"
 when_cron = "deny"
 when_unknown = "allow"
 
+[tools.tv_discover]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
+[tools.tv_pair]
+when_clean = "allow"
+when_tainted = "allow"
+when_cron = "deny"
+when_unknown = "allow"
+
 [tools.bluetooth_audio]
 when_clean = "allow"
 when_tainted = "allow"
