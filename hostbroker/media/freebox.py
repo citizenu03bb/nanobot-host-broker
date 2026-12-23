@@ -83,9 +83,10 @@ class Freebox(Driver):
         code = re.sub(r"\s", "", code)
         if not CODE_RE.fullmatch(code):
             raise MediaError(f"ask for the code of {self.name}, {WHERE}, then call tv_pair with it")
-        self._press("info", code)       # shows the information banner: harmless, and proves the code
+        self._press("info", code)       # its information banner: harmless, and the proof is on the screen
         self.code = self.dev["code"] = code
-        return f"{self.name} accepted the code: tv_control can use it now"
+        return (f"{self.name} did not refuse the code, and it is saved. Ask whether an information banner showed on "
+                "the TV: if not, the code or the device is wrong")
 
     def control(self, action, value):
         if action == "status":

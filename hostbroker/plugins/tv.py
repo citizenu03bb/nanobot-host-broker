@@ -59,7 +59,6 @@ import os
 import pwd
 import re
 import shutil
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -182,10 +181,10 @@ def register(broker, options: dict) -> None:
             if devices.answers(key):
                 return key
         if devices.discovery:
-            here = [k for k in devices.found if devices.answers(k)]
+            here = devices.here()
             if not here:
                 devices.look()
-                here = [k for k in devices.found if devices.answers(k)]
+                here = devices.here()
             if here:
                 return here[0] if len(here) == 1 else ""
         return default
@@ -193,6 +192,8 @@ def register(broker, options: dict) -> None:
     def current() -> str:
         """The device last used, unless it is known to be out of reach."""
         key = last["device"]
+        if key in devices.found and key in devices.here():
+            return key
         if key in devices and (devices.answers(key) if default_order or devices.discovery else not devices.away(key)):
             return key
         return usual()
@@ -398,9 +399,12 @@ def register(broker, options: dict) -> None:
             tv_devices). Afterwards tv_control without a device controls it.
             Use it only when {owner} asks to play something.
             """
+            devices.refresh()
             key = (device or able("file")[0]).strip().lower()
             if key not in able("file"):
                 return f"tv_cast_file works only on: {', '.join(able('file'))}"
+            if devices.away(key):
+                return devices.away(key)
             checked = library.resolve(path)
             if isinstance(checked, str):
                 return checked
@@ -424,8 +428,11 @@ def register(broker, options: dict) -> None:
             """
             now, other = devices.scan()
             where = devices.net.name or "this network"
-            lines = [f"on {where}:"] + [f"- {k}: {devices[k].name}" + (f" ({'; '.join(tags)})" if (tags := devices[k].tags()) else "")
-                                        for k in now]
+            lines = [f"on {where} (device: the name it announces):"]
+            for k in now:
+                dev = devices.found.get(k, {})
+                about = ([f"at {dev['host']}"] if dev else []) + devices[k].tags()
+                lines.append(f"- {k}: {dev.get('announced', devices[k].name)}" + (f" ({'; '.join(about)})" if about else ""))
             if not now:
                 lines.append("- no TV or player that can be controlled. It may be switched off, or this wifi (often a "
                              "guest one) keeps devices apart")
@@ -462,8 +469,7 @@ def register(broker, options: dict) -> None:
         devices.refresh()
         answering: dict[str, bool] = {}
         if default_order or devices.discovery:    # the computer moves between networks: say what is here
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                answering = dict(zip(devices, pool.map(devices.answers, devices)))
+            answering = devices.answering(devices)
         here = [k for k in devices.found if answering[k]]
         chosen = next((k for k in default_order or [default] if answering.get(k)), here[0] if len(here) == 1 else default)
         lines = [f"this computer is on: {devices.net.name or 'an unknown network'}"] if devices.discovery else []

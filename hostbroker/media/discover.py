@@ -6,8 +6,9 @@ What is heard is a `Seen`; each driver says whether it knows how to drive it
 (`Driver.recognise`), so a new kind of device needs nothing here.
 
 What a device says about itself is untrusted: names are reduced to plain
-characters, only addresses of the local network are kept, and a UPnP
-description is read only from the device that announced it.
+characters, only addresses that a machine of this network holds are kept, a
+UPnP description is read only from the device that announced it, and nothing
+is waited for past a deadline.
 """
 
 from __future__ import annotations
@@ -17,21 +18,44 @@ import ipaddress
 import re
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from hostbroker.media import network
 from hostbroker.media.network import Network
 
 LISTEN_S = 4.0
+ASK_S = 4.0         # for the questions put to what was heard
 MAX_SEEN = 64
+MAX_FOUND = 16
 MAX_DESCRIPTION = 65536
 SSDP = ("239.255.255.250", 1900)
 SEARCHES = ("urn:schemas-upnp-org:device:MediaRenderer:1", "upnp:rootdevice")
 TXT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def within(seconds: float, fn, items) -> list:
+    """fn(item) for every item at once; None for those not done in time (their threads are left behind)."""
+    items = list(items)
+    results: list = [None] * len(items)
+
+    def work(i: int) -> None:
+        try:
+            results[i] = fn(items[i])
+        except Exception:  # noqa: BLE001 - one odd device must not hide the others
+            results[i] = None
+
+    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(items))]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + seconds
+    for t in threads:
+        t.join(max(0.0, end - time.monotonic()))
+    return list(results)
 
 
 @dataclass
@@ -44,6 +68,7 @@ class Seen:
     port: int = 0
     model: str = ""
     info: dict[str, str] = field(default_factory=dict)      # mDNS TXT values
+    mac: str = ""                   # the hardware address behind `host`
 
 
 def clean(name: str, size: int = 40) -> str:
@@ -104,14 +129,17 @@ def describe(host: str, location: str) -> Seen | None:
     try:
         if urllib.parse.urlparse(location).scheme != "http" or urllib.parse.urlparse(location).hostname != host:
             return None
-        with _open(location, timeout=3) as resp:
-            text = resp.read(MAX_DESCRIPTION).decode("utf-8", "replace")
+        end, raw = time.monotonic() + ASK_S, b""
+        with _open(location, timeout=2) as resp:
+            while len(raw) < MAX_DESCRIPTION and time.monotonic() < end and (part := resp.read1(8192)):
+                raw += part
+        text = raw.decode("utf-8", "replace")
     except (OSError, ValueError, http.client.HTTPException):
         return None
 
     def tag(name: str) -> str:
-        m = re.search(rf"<{name}>\s*([^<]*?)\s*</{name}>", text)
-        return m[1] if m else ""
+        m = re.search(rf"<{name}>([^<]{{0,200}})</{name}>", text)
+        return m[1].strip() if m else ""
     return Seen("upnp", tag("deviceType"), host, tag("friendlyName"), model=tag("modelName"))
 
 
@@ -133,8 +161,7 @@ def _upnp(net: Network) -> list[Seen]:
                     heard[(host, m[1].decode("ascii", "replace"))] = None
     except OSError:     # the end of the wait too
         pass
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        return [d for d in pool.map(lambda h: describe(*h), heard) if d]
+    return [d for d in within(ASK_S + 1, lambda h: describe(*h), heard) if d]
 
 
 def _dns(name: str) -> list[Seen]:
@@ -147,12 +174,15 @@ def _dns(name: str) -> list[Seen]:
 
 
 def listen(services: list[str], names: list[str], net: Network) -> list[Seen]:
-    """Everything heard on this network, in one go (about LISTEN_S seconds)."""
-    with ThreadPoolExecutor(max_workers=len(services) + len(names) + 1) as pool:
-        jobs = [pool.submit(_upnp, net), *(pool.submit(_mdns, s, net) for s in services),
-                *(pool.submit(_dns, n) for n in names)]
-        seen = [s for job in jobs for s in job.result()]
-    return [s for s in seen if local(s.host) and s.host not in net.addresses][:MAX_SEEN * 2]
+    """Everything heard on this network, in one go."""
+    jobs = [lambda: _upnp(net), *(lambda s=s: _mdns(s, net) for s in services), *(lambda n=n: _dns(n) for n in names)]
+    lists = within(LISTEN_S + ASK_S + 2, lambda job: job(), jobs)
+    seen = [s for heard in lists for s in (heard or [])[:MAX_SEEN] if local(s.host) and s.host not in net.addresses]
+    hosts = sorted({s.host for s in seen})[:MAX_SEEN]
+    macs = dict(zip(hosts, within(ASK_S, lambda h: network.hardware(h, net.interface), hosts)))
+    for s in seen:
+        s.mac = macs.get(s.host) or ""
+    return [s for s in seen if s.mac]       # an address nobody here holds is a stale or false record
 
 
 def recognise(seen: list[Seen], drivers) -> tuple[dict[str, dict], list[str]]:
@@ -162,20 +192,26 @@ def recognise(seen: list[Seen], drivers) -> tuple[dict[str, dict], list[str]]:
     order of `drivers` (the preferred protocol first).
     """
     found: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for driver in drivers:
-            for s, config in zip(seen, pool.map(driver.recognise, seen)):
-                if not config:
-                    continue
-                if driver.unless & set(found.get(s.host, {}).get("type", [])):
-                    continue
-                dev = found.setdefault(s.host, {"type": [], "host": s.host, "ids": {}})
-                if driver.type not in dev["type"]:
-                    dev["type"].append(driver.type)
-                    dev["ids"][driver.type] = config.pop("id", "")
-                    for k, v in config.items():
+    behind: dict[str, set[str]] = {}
+    for s in seen:
+        behind.setdefault(s.mac, set()).add(s.host)
+    for driver in drivers:
+        for s, config in zip(seen, within(ASK_S, driver.recognise, seen)):
+            if not config or driver.unless & set(found.get(s.host, {}).get("type", [])):
+                continue
+            if s.host not in found and len(found) >= MAX_FOUND:
+                continue
+            dev = found.setdefault(s.host, {"type": [], "host": s.host, 
+                                            # a wifi repeater answers for everything behind it: that names nobody
+                                            "ids": {"mac": s.mac} if s.mac and len(behind[s.mac]) == 1 else {}})
+            if driver.type not in dev["type"]:
+                dev["type"].append(driver.type)
+                if config.get("id"):
+                    dev["ids"][driver.type] = str(config["id"])[:64]
+                for k, v in config.items():
+                    if k != "id":
                         dev[k] = dev.get(k) or v
     for host, dev in found.items():
-        dev["name"] = clean(dev.get("name", "")) or f"TV at {host}"
+        dev["announced"] = clean(dev.pop("name", "")) or f"TV at {host}"
     other = sorted({clean(s.name) or s.host for s in seen if s.host not in found and "MediaRenderer" in s.service})
     return found, other

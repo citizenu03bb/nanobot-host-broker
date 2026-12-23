@@ -53,9 +53,11 @@ class AndroidTV(Driver):
         rc, out, err = run(argv + (["--", arg] if arg else []), timeout=timeout)
         text = (out + err).strip()
         if "atv_remote.py pair" in text:
-            text = fill(f"{self.name} does not know this computer yet: call tv_pair for it, the TV then shows a code. "
-                        f"(In a terminal: {self.python} -I {HELPERS / 'atv_remote.py'} "
-                        f"--cert-dir {self.cert_dir} pair --host {self.host})")
+            if self.options.get("discover"):
+                raise MediaError(f"{self.name} does not know this computer yet: call tv_pair for it, the TV then "
+                                 "shows a code")
+            text += fill(f". {{owner}} pairs it in a terminal: {self.python} -I {HELPERS / 'atv_remote.py'} "
+                         f"--cert-dir {self.cert_dir} pair --host {self.host}")
         if rc != 0:
             raise MediaError(text)
         return text
