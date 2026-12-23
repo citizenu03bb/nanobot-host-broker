@@ -69,6 +69,7 @@ FALLBACK_SIDE_EFFECT_NAMES = frozenset({
     "tv_control",
     "tv_open",
     "tv_app",
+    "bluetooth_audio",
     "tv_cast_file",
     "code_task_run",
     "code_task_discard",

@@ -42,7 +42,7 @@ timezone = "Europe/Berlin"
 [plugins.hello]
 greeting = "Hello"
 
-# Add "extensions", "file_send", "tv", "deepseek_search", "comfyui" and "gateway" to plugins to use these (README).
+# Add "extensions", "file_send", "tv", "bluetooth", "deepseek_search", "comfyui" and "gateway" to plugins to use these (README).
 # [plugins.extensions]           # requires [broker] conf_dir = "conf.d"
 # auto_restart = false           # true to schedule a delayed systemd --user restart after applying changes
 
