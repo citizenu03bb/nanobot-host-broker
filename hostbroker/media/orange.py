@@ -10,6 +10,9 @@ Observed on a WHD94 decoder (2026-12):
   phone does (helpers/yt_lounge.py): real play, pause and seek, with the
   player's own confirmation. Disney+ has no such entry: its channel number
   opens it, and only the remote's keys act in it;
+- after a while in standby it leaves the network altogether: no key reaches it
+  then. Wake-on-LAN brings it back to standby in about 10 s (although it says
+  wolSupport 0), and the power key works again. That needs its `mac`;
 - the mute state can be read (UPnP, :42300); the volume level it reports there
   does not follow the volume keys, so it is not shown.
 
@@ -40,6 +43,7 @@ import urllib.parse
 import urllib.request
 
 from hostbroker.core import cap, run
+from hostbroker.media import network
 from hostbroker.media.base import HELPERS, Driver, MediaError, path_option
 
 # seen once: only status, mute and the power key still worked, and standby and back cleared it
@@ -57,6 +61,10 @@ APPS = {
 NAME_RE = re.compile(r"[A-Za-z0-9_+.-]{1,40}")
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 MAX_REPLY = 100_000
+
+
+class NoAnswer(MediaError):
+    """Nothing at that address: the box sleeps, is unplugged, or is on another network."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -113,6 +121,8 @@ class Orange(Driver):
     poll_s = 0.5
     key_s = 0.4         # between two digits
     app_wait_s = 35.0   # Disney+ took 15 s, YouTube 10 s
+    power_s = 20.0
+    wake_s = 15.0       # after each wake-up signal; it took 9 s
 
     def __init__(self, key, dev, options):
         super().__init__(key, dev, options)
@@ -161,8 +171,9 @@ class Orange(Driver):
             exc.close()
             raise MediaError(f"{self.name} refused the request (HTTP {exc.code})") from exc
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            raise MediaError(f"{self.name} does not answer at {self.host}: it is unplugged or in deep standby, "
-                             "or this computer is on another network") from exc
+            raise NoAnswer(f"{self.name} does not answer at {self.host}: it is in deep standby"
+                           + (" (tv_control power_on wakes it)" if self.mac else "")
+                           + ", unplugged, or on another network") from exc
 
     def _cmd(self, timeout: float = 4, **params) -> dict:
         text = self._http(f"{self.remote}?{urllib.parse.urlencode(params)}", timeout=timeout)
@@ -217,6 +228,18 @@ class Orange(Driver):
     @staticmethod
     def _asleep(state: dict) -> bool:
         return str(state.get("activeStandbyState")) == "1"
+
+    def _wake(self) -> dict:
+        """The state of a box that had left the network, once back in plain standby."""
+        for _ in range(2):
+            try:
+                network.wake(self.mac, self.host)
+            except OSError as exc:
+                raise MediaError(f"could not send {self.name} the wake-up signal: {exc}") from exc
+            if state := self._wait(lambda s: True, self.wake_s):
+                return state
+        raise NoAnswer(f"{self.name} was sent the wake-up signal twice and still does not answer: it is unplugged, "
+                       "on another network, or needs its own remote")
 
     def _awake(self) -> dict:
         state = self._state()
@@ -340,7 +363,12 @@ class Orange(Driver):
         return done + f"; keys sent to pick the profile {who!r} (the decoder can't confirm which one is active)"
 
     def control(self, action, value):
-        state = self._state()
+        try:
+            state = self._state()
+        except NoAnswer:
+            if action != "power_on" or not self.mac:
+                raise
+            state = self._wake()
         if action == "status":
             muted = None if self._asleep(state) else self._muted()
             text = f"{self.name} is {self._describe(state)}" + ("; sound muted" if muted else "")
@@ -355,7 +383,7 @@ class Orange(Driver):
             if self._asleep(state) != want_on:
                 return f"{self.name} is already {'on' if want_on else 'in standby'}"
             self._press("power")
-            if not self._wait(lambda s: self._asleep(s) != want_on, 20):
+            if not self._wait(lambda s: self._asleep(s) != want_on, self.power_s):
                 raise MediaError(f"power key sent, but {self.name} still says it is {'in standby' if want_on else 'on'}")
             return f"{self.name} is {'on' if want_on else 'in standby'}"
         if self._asleep(state):

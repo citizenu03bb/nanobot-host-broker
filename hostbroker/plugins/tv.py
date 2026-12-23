@@ -180,6 +180,8 @@ def register(broker, options: dict) -> None:
         for key in default_order or ([default] if devices.discovery and default else []):
             if devices.answers(key):
                 return key
+        if asleep := next((k for k in default_order or [default] if devices.expected(k)), ""):
+            return asleep       # it lives here: the one meant, even if it has to be woken up
         if devices.discovery:
             here = devices.here()
             if not here:
@@ -187,7 +189,7 @@ def register(broker, options: dict) -> None:
                 here = devices.here()
             if here:
                 return here[0] if len(here) == 1 else ""
-        return default
+        return next((k for k in default_order if not devices.away(k)), default)
 
     def current() -> str:
         """The device last used, unless it is known to be out of reach."""
@@ -264,7 +266,8 @@ def register(broker, options: dict) -> None:
         "forward" / "rewind" (value = seconds, default 30), "original_audio"
         (switch the YouTube video playing to its original language; tv_cast
         already does it). On an Android TV box and an Orange TV decoder also:
-        "power_on", "power_off" (standby). On an Orange TV decoder also:
+        "power_on" (also wakes a sleeping decoder, up to a minute), "power_off"
+        (standby). On an Orange TV decoder also:
         "channel" (value = channel number), "channel_up", "channel_down", and
         inside an app "up", "down", "left", "right" (value = presses), "ok",
         "back". A Freebox player also takes "channel", "channel_up",
@@ -471,7 +474,9 @@ def register(broker, options: dict) -> None:
         if default_order or devices.discovery:    # the computer moves between networks: say what is here
             answering = devices.answering(devices)
         here = [k for k in devices.found if answering[k]]
-        chosen = next((k for k in default_order or [default] if answering.get(k)), here[0] if len(here) == 1 else default)
+        order = default_order or [default]
+        chosen = (next((k for k in order if answering.get(k)), "") or next((k for k in order if devices.expected(k)), "")
+                  or (here[0] if len(here) == 1 else default))
         lines = [f"this computer is on: {devices.net.name or 'an unknown network'}"] if devices.discovery else []
         for k, d in devices.items():
             tags = (["default"] if k == chosen else []) + d.tags()

@@ -83,6 +83,10 @@ class Registry(dict):
             return ""
         return f"{self[key].name} is on another network ({wanted[0]}): nothing was sent"
 
+    def expected(self, key: str) -> bool:
+        """Whether the config says this device is on the current network, so that silence means asleep or off."""
+        return key in self._scoped and not self.away(key)
+
     def answers(self, key: str) -> bool:
         return not self.away(key) and self[key].reachable()
 

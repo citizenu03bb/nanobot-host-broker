@@ -286,6 +286,50 @@ class OrangeTests(Base):
         self.assertIn("already on", call(b, "tv_control", action="power_on"))
         self.assertEqual(self.box.keys, [116])
 
+    def asleep(self, wakes: bool = True) -> list:
+        """The box has left the network; the wake-up signal brings it back to standby."""
+        self.box.standby, signals, real, gone = "1", [], orange._open, [True]
+
+        def wake(mac, host):
+            signals.append((mac, host))
+            gone[0] = not (wakes and len(signals) == 2)     # the first one is lost
+
+        def answer(*args, **kwargs):
+            if gone[0]:
+                raise OSError("no route to host")
+            return real(*args, **kwargs)
+
+        for patch in (mock.patch.object(orange, "_open", answer), mock.patch.object(orange.network, "wake", wake),
+                      mock.patch.object(orange.Orange, "wake_s", 0.05)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return signals
+
+    def test_deep_standby(self):
+        signals = self.asleep()
+        b = self.broker()
+        for tool, args in (("tv_app", {"app": "youtube"}), ("tv_control", {"action": "status"}),
+                           ("tv_control", {"action": "power_off"})):
+            self.assertIn("deep standby (tv_control power_on wakes it)", call(b, tool, **args))
+        self.assertEqual(signals, [])       # only power_on wakes it
+        self.assertEqual(call(b, "tv_control", action="power_on"), "Decoder is on")
+        self.assertEqual(signals, [(MAC.replace(":", ""), "127.0.0.1")] * 2)
+        self.assertEqual(self.box.keys, [116])
+
+    def test_a_box_that_does_not_wake(self):
+        signals = self.asleep(wakes=False)
+        self.assertIn("sent the wake-up signal twice", call(self.broker(), "tv_control", action="power_on"))
+        self.assertEqual((len(signals), self.box.keys), (2, []))
+
+    def test_wake_up_signal(self):
+        with mock.patch.object(orange.network.socket, "socket") as sock, mock.patch.object(orange.network.time, "sleep"):
+            sock.return_value.__enter__.return_value.getsockname.return_value = ("192.168.1.33", 5)
+            orange.network.wake(MAC, "192.168.1.14")
+            sent = sock.return_value.__enter__.return_value
+        packet, to = sent.sendto.call_args.args
+        self.assertEqual((packet, to), (b"\xff" * 6 + bytes.fromhex("001122334455") * 16, ("255.255.255.255", 9)))
+        sent.bind.assert_called_once_with(("192.168.1.33", 0))
+
     def test_another_box_at_the_address_gets_nothing(self):
         self.box.mac = "66:77:88:99:AA:BB"
         b = self.broker(extra='[plugins.tv.devices.living]\nname = "Living"\nhost = "10.0.0.20"',

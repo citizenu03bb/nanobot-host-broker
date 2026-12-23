@@ -137,6 +137,23 @@ class DiscoveryTests(Base):
         call(b, "tv_control", action="pause")
         self.assertIn("catt -d 192.168.1.21 pause", self.lines()[-1])
 
+    def test_the_sleeping_tv_of_this_home_is_meant(self):
+        """Not the one of the other home, and not a search or another player."""
+        self.net, self.air = HOME, []
+        b = build(self.config(f"""
+            [plugins.tv]
+            default = "other"
+            default_order = ["decoder", "other"]
+            discover = true
+            catt = "{self.tmp / 'catt'}"
+            [plugins.tv.devices]
+            decoder = {{ type = "orange", name = "Decoder", host = "127.0.0.1", port = 9, network = "Box-1234" }}
+            other = {{ name = "Other", host = "192.168.1.21", network = "Elsewhere" }}
+            """, plugins=("tv",)))
+        self.assertIn("Decoder does not answer", call(b, "tv_control", action="power_on"))
+        self.assertIn("- decoder: Decoder (default", call(b, "tv_devices"))
+        self.assertEqual(self.scans, 0)
+
     def test_several_tvs_ask_which(self):
         self.air = POP + CAST
         b = self.broker()

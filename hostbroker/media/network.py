@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
 from typing import NamedTuple
 
@@ -77,3 +78,17 @@ def current(fresh: bool = False) -> Network:
         break
     _cache = (time.monotonic(), net)
     return net
+
+
+def wake(mac: str, host: str) -> None:
+    """Wake-on-LAN: a signal a sleeping device's network card still hears. Nothing answers it."""
+    packet = b"\xff" * 6 + bytes.fromhex(re.sub(r"[^0-9a-fA-F]", "", mac)) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect((host, 9))            # sends nothing: tells which of our addresses faces the device
+        own = probe.getsockname()[0]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind((own, 0))
+        for _ in range(3):
+            sock.sendto(packet, ("255.255.255.255", 9))
+            time.sleep(0.1)
