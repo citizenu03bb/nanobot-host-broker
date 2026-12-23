@@ -233,7 +233,7 @@ mac = "00:11:22:33:44:55"      # recommended: nothing is sent to a box with anot
 alice = ["RIGHT", "OK"]
 ```
 
-`http://<host>:8080/remoteControl/cmd?operation=10` shows its state and its `macAddress`. `tv_cast` plays a video in its YouTube app and reports what the player says; `tv_app` opens YouTube or Disney+ and waits until the decoder confirms it. A Disney+ title can't be opened directly. `tv_control` adds `channel`, `channel_up`, `channel_down`, `power_on`, `power_off`, and the arrows, `ok` and `back`, which only work inside those apps: in Orange's own menus, a blind OK could rent a film. Mute is confirmed; the volume level is not reported. Play and pause are off on live TV unless `live_pause = true`: a decoder stopped reacting right after one. The YouTube part runs `hostbroker/helpers/yt_lounge.py` with catt's Python (`catt_python`).
+`http://<host>:8080/remoteControl/cmd?operation=10` shows its state and its `macAddress`. `tv_cast` plays a video in its YouTube app and reports what the player says; `tv_app` opens YouTube or Disney+ and waits until the decoder confirms it. A Disney+ title can't be opened directly. `tv_control` adds `channel`, `channel_up`, `channel_down`, `power_on`, `power_off`, and the arrows, `ok` and `back`, which only work inside those apps: in Orange's own menus, a blind OK could rent a film. Mute is confirmed; the volume level is not reported. Play and pause are off on live TV unless `live_pause = true`: a decoder froze right after one. `power_off`, then `power_on`, brought it back without unplugging it. The YouTube part runs `hostbroker/helpers/yt_lounge.py` with catt's Python (`catt_python`).
 
 #### A computer that moves
 

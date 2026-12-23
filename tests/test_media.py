@@ -310,6 +310,12 @@ class OrangeTests(Base):
         self.box.server.server_close()
         self.assertIn("does not answer at 127.0.0.1", call(b, "tv_control", action="mute"))
 
+    def test_a_frozen_box_says_how_to_recover(self):
+        self.box.context = "LIVE"
+        self.box.stuck = True
+        with mock.patch("hostbroker.media.orange.Orange._wait", return_value=None):
+            self.assertIn("power_off, then power_on", call(self.broker(), "tv_control", action="home"))
+
     def test_a_missed_poll_after_a_key_is_not_a_failure(self):
         b = self.broker()
         press = self.box.press

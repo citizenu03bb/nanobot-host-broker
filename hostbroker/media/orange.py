@@ -21,7 +21,8 @@ The remote has no password: this driver's limits are the only ones.
 - There is no way to send an arbitrary key or operation.
 - Play, pause, forward and rewind are off on live TV unless `live_pause = true`:
   right after a pause there, the decoder it was tried on stopped reacting to
-  its remote API (cause not established).
+  most keys (seen once; a channel change alone did not do it). Standby and
+  back (`power_off`, `power_on`) cleared it.
 
     decoder = { type = "orange", name = "Décodeur TV", host = "192.168.1.22", mac = "00:11:22:33:44:55" }
     [plugins.tv.devices.decoder.profiles.disneyplus]   # optional: keys that pick a profile
@@ -41,6 +42,8 @@ import urllib.request
 from hostbroker.core import cap, run
 from hostbroker.media.base import HELPERS, Driver, MediaError, path_option
 
+# seen once: only status, mute and the power key still worked, and standby and back cleared it
+FROZEN = "it may be frozen. tv_control power_off, then power_on, brings it back (unplug it only if that fails)"
 KEYS = {"power": 116, "home": 139, "back": 158, "ok": 352, "up": 103, "down": 108, "left": 105, "right": 106,
         "volume_up": 115, "volume_down": 114, "mute": 113, "channel_up": 402, "channel_down": 403,
         "play_pause": 164, "forward": 159, "rewind": 168}
@@ -234,7 +237,7 @@ class Orange(Driver):
         self._press("home")
         there = self._wait(lambda s: s.get("osdContext") == "HOMEPAGE", 8)
         if not there:
-            raise MediaError(f"home key sent, but {self.name} is still {self._describe(self._state())}")
+            raise MediaError(f"home key sent, but {self.name} is still {self._describe(self._state())}: {FROZEN}")
         return there
 
     def _enter_channel(self, state: dict, number: int) -> None:
@@ -304,8 +307,7 @@ class Orange(Driver):
             try:
                 self._http(self.dial + spec["dial"], b"", {"Content-Type": "text/plain; charset=utf-8"}, timeout=15)
             except MediaError as exc:
-                raise MediaError(f"{self.name} answers, but did not open {label}: its screen may be frozen. "
-                                 "Its own remote, or unplugging it for 10 seconds, brings it back") from exc
+                raise MediaError(f"{self.name} answers, but did not open {label}: {FROZEN}") from exc
         else:
             self._enter_channel(state, spec["channel"])
             # the channel shows as live TV, then as a promo page, then the app starts; still on
